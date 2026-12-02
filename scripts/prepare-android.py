@@ -99,6 +99,9 @@ open(MAN, 'w', encoding='utf-8').write(m)
 g = open(GRADLE, encoding='utf-8').read()
 if 'okhttp' not in g:
     g = re.sub(r'dependencies\s*\{', 'dependencies {\n    implementation "com.squareup.okhttp3:okhttp:4.12.0"', g, count=1)
+if 'signingConfigs' not in g:
+    shutil.copy(os.path.join(ROOT, 'resources/debug.keystore'), os.path.join(AND, 'app/debug.keystore'))
+    g = re.sub(r'android\s*\{', 'android {\n    signingConfigs {\n        debug {\n            storeFile file("debug.keystore")\n            storePassword "android"\n            keyAlias "androiddebugkey"\n            keyPassword "android"\n        }\n    }', g, count=1)
 if 'dataBinding' not in g:
     g = re.sub(r'android\s*\{', 'android {\n    buildFeatures {\n        dataBinding true\n    }', g, count=1)
 code = os.environ.get('VERSION_CODE', '1'); name = os.environ.get('VERSION_NAME', '1.0.0')
