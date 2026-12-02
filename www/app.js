@@ -94,15 +94,14 @@ const Nat = {
       await LN.createChannel({ id: 'traslados', name: 'Traslados nuevos', description: 'Avisos del conmutador', importance: 5, visibility: 1, vibration: true, lights: true });
     } catch (e) { console.warn('notif', e); }
   },
+  /** Servicio nativo: mantiene la conexión con el servidor y hace sonar la alarma con el teléfono bloqueado. */
   async servicio(on) {
     if (!NATIVE) return;
     try {
-      const FS = plug('ForegroundService');
-      if (on) {
-        try { await FS.requestPermissions(); } catch {}
-        await FS.startForegroundService({ id: 1001, title: 'Camilleros Juncal · En turno', body: 'Esperando traslados del conmutador', smallIcon: 'ic_stat_camilleros', serviceType: 1 });
-      } else await FS.stopForegroundService();
-    } catch (e) { console.warn('fgs', e); }
+      const A = plug('Alerta');
+      if (on && S.token && S.server) await A.iniciar({ url: S.server, token: S.token });
+      else await A.detener();
+    } catch (e) { console.warn('alerta', e); }
   },
   async notificar(t) {
     if (!NATIVE) return;
@@ -173,7 +172,7 @@ const pintarEstado = () => { const el = $('#conn'); if (el) el.innerHTML = live(
 function onMensaje(m) {
   if (m.tipo === 'nueva' && S.user.rol === 'camillero' && m.traslado && !S.alertados.has(m.traslado.id + m.traslado.emitido_en + (m.devuelta ? 'd' : ''))) {
     S.alertados.add(m.traslado.id + m.traslado.emitido_en + (m.devuelta ? 'd' : ''));
-    if (!miActivo()) { alertaNueva(m.traslado); if (!S.demo) Nat.notificar(m.traslado); }
+    if (!miActivo()) alertaNueva(m.traslado);
   }
   if (m.tipo === 'actualizada' && S.user.rol === 'camillero' && m.traslado && m.traslado.camillero_id !== S.user.id && !m.cancelada) {
     const a = $('.alert-bg'); if (a && a.dataset.id == m.traslado.id) { a.remove(); stopAlarm(); toast(`${m.traslado.camillero || 'Otro camillero'} tomó el traslado`); }
@@ -325,18 +324,20 @@ const PERMS = [
   { k: 'notif', ico: 'bell', t: 'Notificaciones', why: 'Para avisarte al instante cuando el conmutador emite un traslado, incluso con el teléfono bloqueado.' },
   { k: 'cam', ico: 'camera', t: 'Cámara', why: 'Para escanear la pulsera del paciente y el QR del destino.' },
   { k: 'bat', ico: 'gear', t: 'Batería sin restricciones', why: 'Evita que Android “duerma” la app y se pierdan avisos. Es clave para recibir traslados con la pantalla apagada.' },
+  { k: 'pant', ico: 'mega', t: 'Avisos a pantalla completa', why: 'Permite que el traslado nuevo encienda la pantalla y suene como alarma aunque el teléfono esté bloqueado.' },
   { k: 'inst', ico: 'folder', t: 'Instalar actualizaciones', why: 'Permite actualizar la app desde adentro cuando haya una versión nueva, sin buscar links.' },
 ];
 async function estadoPerm() {
-  const r = { notif: false, cam: false, bat: false, inst: false };
+  const r = { notif: false, cam: false, bat: false, pant: false, inst: false };
   try { r.notif = (await plug('LocalNotifications').checkPermissions()).display === 'granted'; } catch {}
   try { r.cam = (await plug('BarcodeScanner').checkPermissions()).camera === 'granted'; } catch {}
-  try { const e = await plug('ApkUpdater').estadoPermisos(); r.bat = e.bateria; r.inst = e.instalar; } catch {}
+  try { const e = await plug('ApkUpdater').estadoPermisos(); r.bat = e.bateria; r.inst = e.instalar; r.pant = e.pantalla; } catch {}
   return r;
 }
 async function pedirPerm(k) {
   try {
     if (k === 'bat') await plug('ApkUpdater').pedirBateria();
+    else if (k === 'pant') await plug('ApkUpdater').pedirPantalla();
     else if (k === 'inst') await plug('ApkUpdater').pedirInstalar();
     else {
       if (k === 'notif') await plug('LocalNotifications').requestPermissions();

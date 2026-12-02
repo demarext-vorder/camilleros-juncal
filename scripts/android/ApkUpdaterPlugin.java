@@ -107,6 +107,7 @@ public class ApkUpdaterPlugin extends Plugin {
         JSObject o = new JSObject();
         PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
         o.put("bateria", pm != null && pm.isIgnoringBatteryOptimizations(c.getPackageName()));
+        o.put("pantalla", Build.VERSION.SDK_INT < 34 || ((android.app.NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).canUseFullScreenIntent());
         o.put("instalar", Build.VERSION.SDK_INT < 26 || c.getPackageManager().canRequestPackageInstalls());
         call.resolve(o);
     }
@@ -147,5 +148,13 @@ public class ApkUpdaterPlugin extends Plugin {
     @PluginMethod
     public void abrirAjustes(PluginCall call) {
         if (lanzar(ajustesApp())) call.resolve(); else call.reject("No se pudo abrir los ajustes");
+    }
+
+    @PluginMethod
+    public void pedirPantalla(PluginCall call) {
+        boolean ok = lanzar(
+            new Intent("android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT", Uri.parse("package:" + getContext().getPackageName())),
+            ajustesApp());
+        if (ok) call.resolve(); else call.reject("No se pudo abrir los ajustes");
     }
 }

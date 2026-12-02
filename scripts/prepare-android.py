@@ -43,6 +43,8 @@ JAVA = os.path.join(AND, 'app/src/main/java/ar/com/juncal/camilleros')
 os.makedirs(JAVA, exist_ok=True)
 shutil.copy(os.path.join(ROOT, 'scripts/android/ApkUpdaterPlugin.java'), JAVA)
 shutil.copy(os.path.join(ROOT, 'scripts/android/UpdateFileProvider.java'), JAVA)
+shutil.copy(os.path.join(ROOT, 'scripts/android/AlertaService.java'), JAVA)
+shutil.copy(os.path.join(ROOT, 'scripts/android/AlertaPlugin.java'), JAVA)
 os.makedirs(os.path.join(RES, 'xml'), exist_ok=True)
 shutil.copy(os.path.join(ROOT, 'scripts/android/update_paths.xml'), os.path.join(RES, 'xml/update_paths.xml'))
 main_java = os.path.join(JAVA, 'MainActivity.java')
@@ -55,13 +57,37 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ApkUpdaterPlugin.class);
-        super.onCreate(savedInstanceState)
+        registerPlugin(AlertaPlugin.class);
+        super.onCreate(savedInstanceState);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        AlertaService.enFoco = true;
+        AlertaService.silenciarSiHay();
+    }
+
+    @Override
+    public void onPause() {
+        AlertaService.enFoco = false;
+        super.onPause();
     }
 }
-""".replace("super.onCreate(savedInstanceState)\n", "super.onCreate(savedInstanceState);\n"))
+""")
 m = open(MAN, encoding='utf-8').read()
 if 'REQUEST_INSTALL_PACKAGES' not in m:
     m = m.replace('<application', '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n\n    <application', 1)
+for perm in ('USE_FULL_SCREEN_INTENT', 'FOREGROUND_SERVICE_SPECIAL_USE', 'WAKE_LOCK'):
+    if perm not in m:
+        m = m.replace('<application', f'    <uses-permission android:name="android.permission.{perm}" />\n\n    <application', 1)
+if 'AlertaService' not in m:
+    m = m.replace('</application>', """        <service android:name="ar.com.juncal.camilleros.AlertaService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Conexion permanente con el conmutador para avisar traslados"/>
+        </service>
+    </application>""", 1)
+if 'usesCleartextTraffic' not in m:
+    m = m.replace('<application', '<application android:usesCleartextTraffic="true"', 1)
 if 'updatefp' not in m:
     m = m.replace('</application>', """        <provider android:name="ar.com.juncal.camilleros.UpdateFileProvider" android:authorities="${applicationId}.updatefp" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
@@ -71,6 +97,8 @@ open(MAN, 'w', encoding='utf-8').write(m)
 
 # 3) Gradle: data binding (lo pide el plugin de escaneo) + version
 g = open(GRADLE, encoding='utf-8').read()
+if 'okhttp' not in g:
+    g = re.sub(r'dependencies\s*\{', 'dependencies {\n    implementation "com.squareup.okhttp3:okhttp:4.12.0"', g, count=1)
 if 'dataBinding' not in g:
     g = re.sub(r'android\s*\{', 'android {\n    buildFeatures {\n        dataBinding true\n    }', g, count=1)
 code = os.environ.get('VERSION_CODE', '1'); name = os.environ.get('VERSION_NAME', '1.0.0')
