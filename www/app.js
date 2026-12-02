@@ -238,10 +238,12 @@ function bindMenu() {
   const m = $('#menu'); if (!m) return;
   m.onclick = () => modal(`<h3>${esc(S.user.nombre)}</h3><p class="hint">Rol: ${esc(S.user.rol)} · usuario ${esc(S.user.usuario)}</p>
     <button class="btn ghost" id="m-pin">🔒 Cambiar mi PIN</button><div style="height:8px"></div>
-    ${NATIVE ? '<button class="btn ghost" id="m-srv">🌐 Servidor</button><div style="height:8px"></div>' : ''}
+    ${NATIVE ? '<button class="btn ghost" id="m-test">🔔 Probar alarma con el teléfono bloqueado</button><div style="height:8px"></div>' : ''}
+    ${NATIVE && !S.demo ? '<button class="btn ghost" id="m-srv">🌐 Servidor</button><div style="height:8px"></div>' : ''}
     <button class="btn red" id="m-out">${S.demo ? 'Salir de la demo' : 'Cerrar sesión'}</button>`, () => {
     $('#m-out').onclick = () => { cerrarModal(); S.demo ? salirDemo() : salir(); };
     $('#m-pin').onclick = cambiarPin;
+    const tb = $('#m-test'); if (tb) tb.onclick = async () => { try { await plug('Alerta').probar({ segundos: 10 }); cerrarModal(); toast('Bloqueá el teléfono ahora: sonará en 10 segundos', 6000); } catch (e) { toast('No se pudo programar la prueba: ' + (e.message || e), 6000); } };
     const s = $('#m-srv'); if (s) s.onclick = () => { cerrarModal(); salir(); S.server = ''; LS.del('cj_server'); render(); };
   });
 }

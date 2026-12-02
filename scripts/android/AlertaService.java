@@ -73,7 +73,15 @@ public class AlertaService extends Service {
             wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "camilleros:ws");
             wl.acquire();
         }
-        if (!activo) { activo = true; conectar(); }
+        boolean tieneDatos = p.getString("url", null) != null && p.getString("token", null) != null;
+        if (!activo && tieneDatos) { activo = true; conectar(); }
+        if (intent != null && intent.hasExtra("prueba_seg")) {
+            final int seg = intent.getIntExtra("prueba_seg", 10);
+            h.postDelayed(() -> {
+                try { alertar(new JSONObject().put("paciente", "PRUEBA · Paciente de ejemplo").put("destino", "Resonancia").put("prioridad", "urgente")); } catch (Exception ignored) { }
+            }, seg * 1000L);
+            if (!tieneDatos) h.postDelayed(() -> { if (ws == null) stopSelf(); }, seg * 1000L + 90000L);
+        }
         return START_STICKY;
     }
 

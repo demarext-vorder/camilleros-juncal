@@ -21,6 +21,16 @@ public class AlertaPlugin extends Plugin {
         catch (Exception e) { call.reject(e.getMessage() == null ? "No se pudo iniciar el servicio" : e.getMessage()); }
     }
 
+    /** Prueba: hace sonar la alarma nativa dentro de N segundos (sin servidor). */
+    @PluginMethod
+    public void probar(PluginCall call) {
+        Context c = getContext();
+        int seg = call.getInt("segundos", 10);
+        Intent i = new Intent(c, AlertaService.class).putExtra("prueba_seg", seg);
+        try { ContextCompat.startForegroundService(c, i); call.resolve(); }
+        catch (Exception e) { call.reject(e.getMessage() == null ? "No se pudo iniciar la prueba" : e.getMessage()); }
+    }
+
     @PluginMethod
     public void detener(PluginCall call) {
         Context c = getContext();
