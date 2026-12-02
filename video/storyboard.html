@@ -52,6 +52,7 @@
     <div class="steps4"><div>☎️ Conmutador emite</div><div>👷 Camillero acepta</div><div>📷 Escanea pulsera</div><div>📍 Entrega en destino</div></div></div>
   <div class="card" id="c-out"><img src="../www/logo.svg" alt=""><h1>Probala ahora</h1><h2>Abrí la app y tocá “🎬 Probar demo”</h2><div class="cta">Sin servidor · con datos de ejemplo</div></div>
 </div>
+<script src="narracion.js"></script>
 <script>
 const $=(s,r=document)=>r.querySelector(s), sleep=(ms)=>new Promise(r=>setTimeout(r,ms));
 const L=$('#laptop'), P=$('#phone'), F1=$('#f1'), F2=$('#f2'), cur=$('#cur'), rip=$('#rip'), cap=$('#cap');
@@ -72,40 +73,43 @@ async function typeIn(frame,sel,text){const t=target(frame,sel);cur.style.transf
   for(const ch of text){t.el.value+=ch;t.el.dispatchEvent(new Event('input',{bubbles:true}));await sleep(140);}await sleep(500);}
 async function waitFor(frame,sel,ms=8000){const t0=Date.now();while(Date.now()-t0<ms){if(frame.contentDocument&&frame.contentDocument.querySelector(sel))return true;await sleep(100);}throw new Error('timeout '+sel);}
 
+window.__say=[]; let narrUntil=0;
+function say(id){const now=Date.now();window.__say.push({id,t:now});narrUntil=now+window.NARR_DUR[id]*1000+450;}
+async function waitNarr(){const w=narrUntil-Date.now();if(w>0)await sleep(w);}
 async function run(){
   localStorage.removeItem('cj_demo_state'); localStorage.setItem('cj_intro','1');
   place(L,'hid'); place(P,'hid'); L.style.transition=P.style.transition='none'; await sleep(50); L.style.transition=P.style.transition='';
   F1.src='../www/index.html?demo=conmutador&embed=1&keep=1'; F2.src='../www/index.html?demo=camillero&embed=1&keep=1';
   await Promise.all([waitFor(F1,'#q',15000),waitFor(F2,'.wrap',15000)]);
-  await sleep(3800);                        // tarjeta de título
+  say('n0'); await waitNarr();               // tarjeta de título + presentación
   $('#c-intro').classList.remove('on'); await sleep(700);
   // 1 · conmutador
-  await focus('laptop'); showCap(1,'El conmutador emite la orden de traslado');
+  await focus('laptop'); showCap(1,'El conmutador emite la orden de traslado'); say('n1');
   await sleep(900); await typeIn(F1,'#q','sosa'); await waitFor(F1,'.pick'); await tap(F1,'.pick');
   const d=F1.contentDocument.querySelector('#dest'); cur.style.transform=`translate(${target(F1,'#dest').x-6}px,${target(F1,'#dest').y-4}px)`; await sleep(900); d.value='2'; d.dispatchEvent(new Event('change',{bubbles:true})); await sleep(600);
   await tap(F1,"[data-pr='urgente']"); await tap(F1,"[data-rq='Monitor']",500);
   await tap(F1,'#emitir',800);
   // 2 · camilleros reciben
-  await focus('phone'); showCap(2,'Los camilleros en turno reciben el aviso al instante');
-  await waitFor(F2,'.alert-bg'); await sleep(3200);
+  await waitNarr(); await focus('phone'); showCap(2,'Los camilleros en turno reciben el aviso al instante'); say('n2');
+  await waitFor(F2,'.alert-bg'); await sleep(6800);
   showCap(2,'El primero que toca “Me hago cargo” se queda el traslado');
   await tap(F2,'#al-ok',1800);
   // 3 · pulsera
-  showCap(3,'Escanea la pulsera del paciente (barras o QR)');
+  await waitNarr(); showCap(3,'Escanea la pulsera del paciente (barras o QR)'); say('n3');
   await sleep(1200); await tap(F2,'#scan-pac',400); await waitFor(F2,'.scanov'); await sleep(1900);
   await waitFor(F2,'#scan-dest'); await sleep(1800);
   // 4 · destino + nota
-  showCap(4,'Lo lleva al destino, suma una nota y escanea el QR del lugar');
+  await waitNarr(); showCap(4,'Lo lleva al destino, suma una nota y escanea el QR del lugar'); say('n4');
   await tap(F2,"[data-nota='Con suero']",400); await tap(F2,"[data-nota='Tranquilo']",500);
   await tap(F2,'#scan-dest',400); await waitFor(F2,'.scanov'); await sleep(1900); await waitFor(F2,'.done-card'); await sleep(2200);
   // 5 · panel
-  await focus('laptop'); showCap(5,'El conmutador sigue todo en vivo y queda el historial completo');
+  await waitNarr(); await focus('laptop'); showCap(5,'El conmutador sigue todo en vivo y queda el historial completo'); say('n5');
   await sleep(600); await tap(F1,"[data-t='curso']",1500);
   await tap(F1,'[data-ev]',2600);
   F1.contentDocument.querySelector('.modal-bg').click(); await sleep(1200);
   await tap(F1,"[data-t='equipo']",2400);
-  cap.classList.remove('on'); await sleep(500);
-  $('#c-out').classList.add('on'); await sleep(4200);
+  await waitNarr(); cap.classList.remove('on'); await sleep(500);
+  $('#c-out').classList.add('on'); say('n6'); await waitNarr(); await sleep(600);
   window.__done=true;
 }
 run().catch(e=>{console.error(e);window.__err=String(e);window.__done=true;});
