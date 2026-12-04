@@ -316,9 +316,9 @@ function elegirDemo() {
 /* ----- Introducción ----- */
 const SLIDES = [
   { ico: null, t: 'Traslados de pacientes, sin llamadas ni papeles', d: 'Camilleros Juncal conecta al conmutador con los camilleros en tiempo real y deja registro de cada traslado.' },
-  { ico: '☎️ → 📣 → 👷', t: 'El conmutador emite, los camilleros reciben', d: 'La orden llega al instante a todos los camilleros en turno, con sonido y vibración. El primero que toca “Me hago cargo” se queda el traslado.' },
-  { ico: '🧾 → 📷 → ✅', t: 'Primero, verificá al paciente', d: 'Escaneá la pulsera (código de barras o QR). Si no es el paciente de la orden, la app te frena antes de que lo retires.' },
-  { ico: '📍 → 📷 → 📝', t: 'Entregá y dejá tu aviso', d: 'Escaneá el QR del lugar de destino, sumá una nota sobre el paciente y finalizá. Queda todo registrado con horarios.' },
+  { ico: '☎️ → 📣 → {AV}', t: 'El conmutador emite, los camilleros reciben', d: 'La orden llega al instante a todos los camilleros en turno, con sonido y vibración. El primero que toca “Me hago cargo” se queda el traslado.' },
+  { ico: '{AV} → 🧾 → ✅', t: 'Primero, verificá al paciente', d: 'Escaneá la pulsera (código de barras o QR). Si no es el paciente de la orden, la app te frena antes de que lo retires.' },
+  { ico: '{AV} → 📍 → 📝', t: 'Entregá y dejá tu aviso', d: 'Escaneá el QR del lugar de destino, sumá una nota sobre el paciente y finalizá. Queda todo registrado con horarios.' },
 ];
 
 /* ---------- Permisos (primer inicio) ---------- */
@@ -368,7 +368,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 function vistaIntro(app) {
   const i = S.introIdx, sl = SLIDES[i], ult = i === SLIDES.length - 1;
   app.innerHTML = `<div class="intro"><button class="link intro-skip" id="i-skip">${ult ? '' : 'Saltar'}</button>
-    <div class="intro-body" key="${i}"><div class="ill">${sl.ico ? `<span>${sl.ico}</span>` : '<img src="logo.svg" alt="">'}</div><h1>${esc(sl.t)}</h1><p>${esc(sl.d)}</p></div>
+    <div class="intro-body" key="${i}"><div class="ill">${sl.ico ? `<span>${sl.ico.replace(/\{AV\}/g, '<img class="ill-av" src="avatar.svg" alt="">')}</span>` : '<img src="logo.svg" alt="">'}</div><h1>${esc(sl.t)}</h1><p>${esc(sl.d)}</p></div>
     <div class="dots">${SLIDES.map((_, k) => `<i class="${k === i ? 'on' : ''}"></i>`).join('')}</div>
     <div class="intro-btns">${ult ? '<button class="btn big" id="i-demo">🎬 Probar la demo</button><button class="btn ghost" id="i-go">Ingresar con mi usuario</button>' : '<button class="btn big" id="i-next">Siguiente</button>'}</div></div>`;
   const fin = () => { LS.set('cj_intro', '1'); S.intro = false; S.introIdx = 0; };
