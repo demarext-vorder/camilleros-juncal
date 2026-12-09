@@ -88,6 +88,7 @@ function modal(html, onMount) {
   onMount && onMount(root);
 }
 const cerrarModal = () => { $('#modal-root').innerHTML = ''; };
+document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('[data-cerrar]')) cerrarModal(); }); // sin handlers inline (CSP)
 const hace = (iso) => { const m = Math.max(0, Math.round((Date.now() - new Date(iso)) / 60000)); return m < 1 ? 'recién' : m < 60 ? `hace ${m} min` : `hace ${Math.floor(m / 60)} h ${m % 60} min`; };
 const hora = (iso) => (iso ? new Date(iso).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false }) : '—');
 const ESTADO = { EMITIDA: 'Pendiente', ACEPTADA: 'Aceptado', EN_TRASLADO: 'En traslado', COMPLETADA: 'Finalizado', CANCELADA: 'Cancelado' };
@@ -320,7 +321,7 @@ function elegirDemo() {
     <button class="btn big" id="d-cam">${AV()} Soy camillero</button><div style="height:10px"></div>
     <button class="btn big navy" id="d-con">☎️ Soy conmutador</button>
     <p class="hint" style="margin-top:12px">Tip: abrí la demo en dos pestañas, una como conmutador y otra como camillero, y vas a ver cómo se comunican.</p>
-    <button class="link" style="width:100%" onclick="cerrarModal()">Cancelar</button>`, () => {
+    <button class="link" style="width:100%" data-cerrar>Cancelar</button>`, () => {
     $('#d-cam').onclick = () => { cerrarModal(); iniciarDemo('camillero'); };
     $('#d-con').onclick = () => { cerrarModal(); iniciarDemo('conmutador'); };
   });
@@ -464,11 +465,11 @@ function bindMio(t) {
   const b = $('#man-pac'); if (b) b.onclick = async () => retirar(await codigoManual('Código de la pulsera'), true);
   const c = $('#scan-dest'); if (c) c.onclick = async () => { S.nota = $('#nota').value; completar(await escanear('Escaneá el QR del destino', S.demo ? t.destino_codigo : null)); };
   const d = $('#man-dest'); if (d) d.onclick = async () => { S.nota = $('#nota').value; completar(await codigoManual('Código del destino (ej. LUG-RX01)')); };
-  const rc = $('#res-canc'); if (rc) rc.onclick = () => modal(`<h3>Confirmar entrega</h3><p class="hint">Indicá dónde y a quién quedó entregado el paciente.</p><textarea id="rcn" rows="3" placeholder="Ej.: Entregado en 304-A a enfermería (Laura)"></textarea><div style="height:12px"></div><button class="btn red" id="rc-ok">Confirmar</button><button class="link" style="width:100%" onclick="cerrarModal()">Volver</button>`, () => {
+  const rc = $('#res-canc'); if (rc) rc.onclick = () => modal(`<h3>Confirmar entrega</h3><p class="hint">Indicá dónde y a quién quedó entregado el paciente.</p><textarea id="rcn" rows="3" placeholder="Ej.: Entregado en 304-A a enfermería (Laura)"></textarea><div style="height:12px"></div><button class="btn red" id="rc-ok">Confirmar</button><button class="link" style="width:100%" data-cerrar>Volver</button>`, () => {
     $('#rc-ok').onclick = () => { const nota = $('#rcn').value; cerrarModal(); accion(`/traslados/${t.id}/resolver-cancelacion`, { nota }); }; });
   const n = $('#nota'); if (n) n.oninput = () => (S.nota = n.value);
   document.querySelectorAll('[data-nota]').forEach((x) => (x.onclick = () => { S.nota = (S.nota ? S.nota + ', ' : '') + x.dataset.nota; $('#nota').value = S.nota; }));
-  const l = $('#liberar'); if (l) l.onclick = () => modal(`<h3>¿Devolver el traslado?</h3><p class="hint">Vuelve a la lista para que lo tome otro camillero.</p><button class="btn red" id="lib-ok">Sí, devolver</button><button class="link" style="width:100%" onclick="cerrarModal()">No</button>`, () => {
+  const l = $('#liberar'); if (l) l.onclick = () => modal(`<h3>¿Devolver el traslado?</h3><p class="hint">Vuelve a la lista para que lo tome otro camillero.</p><button class="btn red" id="lib-ok">Sí, devolver</button><button class="link" style="width:100%" data-cerrar>No</button>`, () => {
     $('#lib-ok').onclick = () => { cerrarModal(); accion(`/traslados/${t.id}/liberar`, { motivo: 'Devuelto por camillero' }, () => { S.tab = 'pend'; }); }; });
 }
 
