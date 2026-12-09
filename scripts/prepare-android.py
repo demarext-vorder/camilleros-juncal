@@ -28,6 +28,10 @@ m = m.replace('<application', add + '    <uses-feature android:name="android.har
 HTTP_OK = os.environ.get('PERMITIR_HTTP') == '1'   # solo para pruebas en red local; producción exige HTTPS
 if 'usesCleartextTraffic' not in m:
     m = m.replace('<application', '<application\n        android:usesCleartextTraffic="%s"' % ('true' if HTTP_OK else 'false'), 1)
+    if 'xmlns:tools' not in m:
+        m = m.replace('<manifest ', '<manifest xmlns:tools="http://schemas.android.com/tools" ', 1)
+    # una libreria (cordova-android-plugins) fuerza cleartext=true: se lo anula explicitamente
+    m = m.replace('android:usesCleartextTraffic=', 'tools:replace="android:usesCleartextTraffic"\n        android:usesCleartextTraffic=', 1)
 inner = '''
         <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />
         <receiver android:name="io.capawesome.capacitorjs.plugins.foregroundservice.NotificationActionBroadcastReceiver" />
