@@ -34,7 +34,7 @@ public class AlertaPlugin extends Plugin {
     @PluginMethod
     public void detener(PluginCall call) {
         Context c = getContext();
-        c.getSharedPreferences(AlertaService.PREFS, Context.MODE_PRIVATE).edit().clear().apply();
+        try { Seguro.prefs(c).edit().remove("svc_url").remove("svc_token").apply(); } catch (Exception ignored) { }
         c.stopService(new Intent(c, AlertaService.class));
         call.resolve();
     }

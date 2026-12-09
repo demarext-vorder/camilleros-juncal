@@ -25,8 +25,9 @@ perms = [
 ]
 add = ''.join(f'    <uses-permission android:name="{p}" />\n' for p in perms if p not in m)
 m = m.replace('<application', add + '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n\n    <application', 1) if '<uses-feature android:name="android.hardware.camera"' not in m else m.replace('<application', add + '    <application', 1)
+HTTP_OK = os.environ.get('PERMITIR_HTTP') == '1'   # solo para pruebas en red local; producción exige HTTPS
 if 'usesCleartextTraffic' not in m:
-    m = m.replace('<application', '<application\n        android:usesCleartextTraffic="true"', 1)
+    m = m.replace('<application', '<application\n        android:usesCleartextTraffic="%s"' % ('true' if HTTP_OK else 'false'), 1)
 inner = '''
         <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />
         <receiver android:name="io.capawesome.capacitorjs.plugins.foregroundservice.NotificationActionBroadcastReceiver" />
@@ -45,6 +46,8 @@ shutil.copy(os.path.join(ROOT, 'scripts/android/ApkUpdaterPlugin.java'), JAVA)
 shutil.copy(os.path.join(ROOT, 'scripts/android/UpdateFileProvider.java'), JAVA)
 shutil.copy(os.path.join(ROOT, 'scripts/android/AlertaService.java'), JAVA)
 shutil.copy(os.path.join(ROOT, 'scripts/android/AlertaPlugin.java'), JAVA)
+shutil.copy(os.path.join(ROOT, 'scripts/android/Seguro.java'), JAVA)
+shutil.copy(os.path.join(ROOT, 'scripts/android/SeguroPlugin.java'), JAVA)
 os.makedirs(os.path.join(RES, 'xml'), exist_ok=True)
 shutil.copy(os.path.join(ROOT, 'scripts/android/update_paths.xml'), os.path.join(RES, 'xml/update_paths.xml'))
 main_java = os.path.join(JAVA, 'MainActivity.java')
@@ -58,6 +61,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ApkUpdaterPlugin.class);
         registerPlugin(AlertaPlugin.class);
+        registerPlugin(SeguroPlugin.class);
         super.onCreate(savedInstanceState);
     }
 
@@ -87,7 +91,7 @@ if 'AlertaService' not in m:
         </service>
     </application>""", 1)
 if 'usesCleartextTraffic' not in m:
-    m = m.replace('<application', '<application android:usesCleartextTraffic="true"', 1)
+    m = m.replace('<application', '<application android:usesCleartextTraffic="%s"' % ('true' if HTTP_OK else 'false'), 1)
 if 'updatefp' not in m:
     m = m.replace('</application>', """        <provider android:name="ar.com.juncal.camilleros.UpdateFileProvider" android:authorities="${applicationId}.updatefp" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
@@ -100,12 +104,23 @@ g = open(GRADLE, encoding='utf-8').read()
 if 'okhttp' not in g:
     g = re.sub(r'dependencies\s*\{', 'dependencies {\n    implementation "com.squareup.okhttp3:okhttp:4.12.0"', g, count=1)
 if 'signingConfigs' not in g:
-    shutil.copy(os.path.join(ROOT, 'resources/debug.keystore'), os.path.join(AND, 'app/debug.keystore'))
-    g = re.sub(r'android\s*\{', 'android {\n    signingConfigs {\n        debug {\n            storeFile file("debug.keystore")\n            storePassword "android"\n            keyAlias "androiddebugkey"\n            keyPassword "android"\n        }\n    }', g, count=1)
+    # Firma: keystore y claves vienen del entorno (secretos de GitHub Actions); nada de claves dentro del repositorio.
+    g = re.sub(r'android\s*\{', 'android {\n    signingConfigs {\n        release {\n            storeFile file(System.getenv("KEYSTORE_PATH"))\n            storePassword System.getenv("KEYSTORE_PASSWORD")\n            keyAlias System.getenv("KEY_ALIAS")\n            keyPassword System.getenv("KEY_PASSWORD")\n        }\n    }', g, count=1)
+    g = re.sub(r'buildTypes\s*\{\s*release\s*\{', 'buildTypes {\n        release {\n            signingConfig signingConfigs.release', g, count=1)
 if 'dataBinding' not in g:
     g = re.sub(r'android\s*\{', 'android {\n    buildFeatures {\n        dataBinding true\n    }', g, count=1)
 code = os.environ.get('VERSION_CODE', '1'); name = os.environ.get('VERSION_NAME', '1.0.0')
 g = re.sub(r'versionCode\s+\d+', f'versionCode {code}', g)
 g = re.sub(r'versionName\s+"[^"]*"', f'versionName "{name}"', g)
 open(GRADLE, 'w', encoding='utf-8').write(g)
+# SDK minimo 23 (EncryptedSharedPreferences)
+VARS = os.path.join(AND, 'variables.gradle')
+if os.path.exists(VARS):
+    v = open(VARS, encoding='utf-8').read()
+    open(VARS, 'w', encoding='utf-8').write(re.sub(r'minSdkVersion\s*=\s*\d+', 'minSdkVersion = 23', v))
+if 'security-crypto' not in g:
+    g = re.sub(r'dependencies\s*\{', 'dependencies {\n    implementation "androidx.security:security-crypto:1.1.0-alpha06"', g, count=1)
+    open(GRADLE, 'w', encoding='utf-8').write(g)
+# config.js: la web del APK acepta http:// solo si la compilacion lo permitio
+open(os.path.join(ROOT, 'www/config.js'), 'w', encoding='utf-8').write('window.CJ_HTTP = %s;\n' % ('true' if HTTP_OK else 'false'))
 print('Proyecto Android preparado: version', name, code)

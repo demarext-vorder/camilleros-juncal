@@ -70,4 +70,4 @@ La pulsera se reconoce si el código leído coincide con `pulsera`, `dni` o `his
 
 ## Actualización automática de la app
 Cada push a `main` compila y publica un release. Las apps abiertas consultan el último release de GitHub (el repositorio debe ser **público**) y muestran una ventana flotante **“Nueva versión disponible”**; *Actualizar ahora* descarga el APK dentro de la app y abre el instalador de Android. No usa el servidor de traslados.
-La primera vez Android pide permitir “instalar apps desconocidas” para Camilleros Juncal. El APK se firma siempre con `resources/debug.keystore`, por eso las versiones se instalan una encima de otra.
+- **Firma:** el APK se firma con una clave guardada en secretos de GitHub (`KEYSTORE_B64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`); no hay claves dentro del repositorio. Sin secretos, la compilación usa una clave temporal (APK de prueba, no actualizable).

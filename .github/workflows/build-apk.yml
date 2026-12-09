@@ -2,8 +2,13 @@ name: Compilar APK
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, 'feature/camilleros-v2']
   workflow_dispatch:
+    inputs:
+      permitir_http:
+        description: 'Permitir http:// (SOLO pruebas en red local; no usar con datos reales)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -27,33 +32,60 @@ jobs:
       - name: Instalar dependencias
         run: npm ci
 
+      - name: Probar el servidor (node >= 22.5)
+        run: |
+          mkdir -p $RUNNER_TEMP/n22 && cd $RUNNER_TEMP/n22
+          curl -fsSL https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz | tar -xJ --strip-components=1
+          cd "$GITHUB_WORKSPACE/server" && npm ci && PATH="$RUNNER_TEMP/n22/bin:$PATH" npm test
+
+      - name: Firma del APK
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "FIRMA=produccion" >> "$GITHUB_ENV"
+            P="$KEYSTORE_PASSWORD"; A="$KEY_ALIAS"; K="$KEY_PASSWORD"
+          else
+            echo "::warning::Sin secretos de firma: se firma con una clave TEMPORAL. Este APK no podrá actualizarse sobre otro de otra compilación."
+            P=$(openssl rand -hex 16); A=temporal; K="$P"
+            keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storetype PKCS12 -alias "$A" -keyalg RSA -keysize 2048 -validity 3650 \
+              -storepass "$P" -keypass "$K" -dname "CN=Camilleros Juncal (prueba)" >/dev/null 2>&1
+            echo "FIRMA=temporal" >> "$GITHUB_ENV"
+          fi
+          echo "::add-mask::$P"; echo "::add-mask::$K"
+          { echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks"; echo "KEYSTORE_PASSWORD=$P"; echo "KEY_ALIAS=$A"; echo "KEY_PASSWORD=$K"; } >> "$GITHUB_ENV"
+
       - name: Generar proyecto Android
+        env:
+          PERMITIR_HTTP: ${{ github.event.inputs.permitir_http == 'true' && '1' || '0' }}
         run: |
           npx cap add android
-          VERSION_CODE=${{ github.run_number }} VERSION_NAME=1.0.${{ github.run_number }} python3 scripts/prepare-android.py
+          VERSION_CODE=${{ github.run_number }} VERSION_NAME=2.0.${{ github.run_number }} python3 scripts/prepare-android.py
           npx cap sync android
 
-      - name: Firma estable (para poder actualizar la app encima de la anterior)
-        run: |
-          mkdir -p ~/.android
-          cp resources/debug.keystore ~/.android/debug.keystore
-
-      - name: Compilar APK
+      - name: Compilar APK (release firmado)
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleRelease --no-daemon
 
-      - name: Renombrar APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk Camilleros-Juncal.apk
+      - name: Verificar firma
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          $ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/apksigner verify --print-certs "$APK" | head -3
+          cp "$APK" Camilleros-Juncal.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: Camilleros-Juncal-APK
           path: Camilleros-Juncal.apk
 
-      - name: Publicar en Releases (para bajar el APK desde el celular)
+      - name: Publicar prueba (pre-lanzamiento: no activa el aviso de actualización de la v1)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "apk-${{ github.run_number }}" Camilleros-Juncal.apk \
-            --title "Camilleros Juncal 1.0.${{ github.run_number }}" \
-            --notes "APK instalable (compilación #${{ github.run_number }})"
+          gh release create "v2-${{ github.run_number }}" Camilleros-Juncal.apk --prerelease \
+            --title "Camilleros Juncal 2.0 (prueba #${{ github.run_number }}, firma: ${FIRMA})" \
+            --notes "APK de PRUEBA de la rama feature/camilleros-v2 (firma ${FIRMA}). Instalar a mano; no reemplaza a la v1 publicada."

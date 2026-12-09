@@ -14,11 +14,20 @@ const LS = { get: (k) => { try { return localStorage.getItem(k); } catch { retur
 
 const S = {
   server: NATIVE ? LS.get('cj_server') || '' : '',
-  token: LS.get('cj_token'), user: null, ws: null,
+  token: null, user: null, ws: null,
   tab: null, traslados: [], hist: [], equipo: [], stats: null, lugares: [],
   alertados: new Set(), conectado: false, admin: 'usuarios',
   form: { pac: null, destino: '', prioridad: 'normal', req: [], nota: '', origen: '' },
   scanErr: '', nota: '', demo: false, embed: false, intro: false, introIdx: 0,
+};
+/* Sesión: en Android se guarda cifrada (Keystore); en el navegador, solo mientras dure la pestaña. Nunca en localStorage. */
+const Sesion = {
+  async cargar() {
+    LS.del('cj_token'); // limpia el almacenamiento antiguo e inseguro
+    try { return NATIVE ? ((await plug('Seguro').get({ clave: 'token' })).valor || null) : sessionStorage.getItem('cj_token'); } catch { return null; }
+  },
+  async guardar(t) { try { if (NATIVE) await plug('Seguro').set({ clave: 'token', valor: t }); else sessionStorage.setItem('cj_token', t); } catch {} },
+  async borrar() { try { if (NATIVE) await plug('Seguro').borrar({ clave: 'token' }); else sessionStorage.removeItem('cj_token'); } catch {} },
 };
 const REQS = ['Oxígeno', 'Aislamiento', 'Silla de ruedas', 'Camilla', 'Acompañante', 'Monitor'];
 
@@ -91,7 +100,7 @@ const Nat = {
     try {
       const LN = plug('LocalNotifications');
       await LN.requestPermissions();
-      await LN.createChannel({ id: 'traslados', name: 'Traslados nuevos', description: 'Avisos del conmutador', importance: 5, visibility: 1, vibration: true, lights: true });
+      await LN.createChannel({ id: 'traslados', name: 'Traslados nuevos', description: 'Avisos del conmutador', importance: 5, visibility: 0, vibration: true, lights: true });
     } catch (e) { console.warn('notif', e); }
   },
   /** Servicio nativo: mantiene la conexión con el servidor y hace sonar la alarma con el teléfono bloqueado. */
@@ -108,7 +117,7 @@ const Nat = {
     try {
       await plug('LocalNotifications').schedule({ notifications: [{ id: 2000 + (t.id % 1000), channelId: 'traslados',
         title: (t.prioridad === 'urgente' ? '🚨 URGENTE · ' : '🛏 ') + 'Nuevo traslado',
-        body: `${t.paciente} → ${t.destino}`, smallIcon: 'ic_stat_camilleros' }] });
+        body: 'Abrí la app para ver los datos', smallIcon: 'ic_stat_camilleros' }] }); // sin datos del paciente en la pantalla bloqueada
     } catch (e) { console.warn('notify', e); }
   },
 };
@@ -136,7 +145,7 @@ function escaneoSimulado(titulo, code) {
 }
 const embedDelay = (ms) => ms;
 function codigoManual(titulo) {
-  return new Promise((res) => modal(`<h3>${esc(titulo)}</h3><p class="hint">Escribí o pegá el código de la pulsera / QR (DNI, código de pulsera o historia clínica).</p>
+  return new Promise((res) => modal(`<h3>${esc(titulo)}</h3><p class="hint">Escribí el código impreso en la pulsera. El ingreso manual queda registrado y se informa al conmutador.</p>
     <input id="cm" autocomplete="off" autofocus placeholder="Código"><div style="height:12px"></div>
     <button class="btn" id="cmok">Confirmar</button><button class="link" id="cmno" style="width:100%">Cancelar</button>`, () => {
     const done = (v) => { cerrarModal(); res(v); };
@@ -155,17 +164,20 @@ function salir(silencioso) {
   if (!S.demo) Nat.servicio(false);
   S.demo = false; Demo.onMessage(null);
   if (S.ws) { S.ws.onclose = null; S.ws.close(); S.ws = null; }
-  S.token = null; S.user = null; LS.del('cj_token'); S.tab = null; render();
+  S.token = null; S.user = null; Sesion.borrar(); S.tab = null; render();
 }
-function conectarWS() {
+async function conectarWS() {
   if (S.demo) { S.conectado = true; Demo.onMessage(onMensaje); return; }
-  if (S.ws) { S.ws.onclose = null; try { S.ws.close(); } catch {} }
+  if (S.ws) { S.ws.onclose = null; try { S.ws.close(); } catch {} S.ws = null; }
+  if (!S.token) return;
+  let ticket;
+  try { ticket = (await api('/ws-ticket', 'POST')).ticket; } catch { if (S.token) setTimeout(conectarWS, 3000); return; }
   if (!S.token) return;
   const base = (S.server || location.origin).replace(/^http/, 'ws');
-  const ws = new WebSocket(`${base}/ws?token=${S.token}`); S.ws = ws;
-  ws.onopen = () => { S.conectado = true; cargar(); pintarEstado(); };
-  ws.onmessage = (e) => { const m = JSON.parse(e.data); onMensaje(m); };
-  ws.onclose = () => { S.conectado = false; pintarEstado(); if (S.token) setTimeout(conectarWS, 3000); };
+  const ws = new WebSocket(`${base}/ws`); S.ws = ws;
+  ws.onopen = () => ws.send(JSON.stringify({ tipo: 'auth', ticket }));
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.tipo === 'listo') { S.conectado = true; cargar(); pintarEstado(); } else onMensaje(m); };
+  ws.onclose = (e) => { S.conectado = false; pintarEstado(); if (S.token && e.code !== 4001) setTimeout(conectarWS, 3000); else if (S.token) api('/me').catch(() => {}); };
 }
 const pintarEstado = () => { const el = $('#conn'); if (el) el.innerHTML = live(); };
 
@@ -178,6 +190,7 @@ function onMensaje(m) {
     const a = $('.alert-bg'); if (a && a.dataset.id == m.traslado.id) { a.remove(); stopAlarm(); toast(`${m.traslado.camillero || 'Otro camillero'} tomó el traslado`); }
   }
   if (m.tipo === 'actualizada' && m.cancelada && S.user.rol === 'camillero' && m.traslado.camillero_id === S.user.id) toast('⚠ El conmutador canceló tu traslado', 6000);
+  if (m.cancelacion_solicitada && S.user.rol === 'camillero') { navigator.vibrate && navigator.vibrate([300, 100, 300]); toast('⚠ El conmutador pidió cancelar el traslado. Confirmá la entrega del paciente.', 8000); }
   cargar();
 }
 
@@ -256,13 +269,13 @@ function cambiarPin() {
 /* ----- Servidor (solo APK) ----- */
 function vistaServidor(app) {
   app.innerHTML = `<div class="login"><div class="logo"><img src="logo.svg" alt=""><h1>Camilleros Juncal</h1><p>Primera configuración</p></div>
-    <label>Dirección del servidor de traslados</label><input id="srv" inputmode="url" placeholder="http://192.168.1.50:3000" value="${esc(S.server)}">
-    <p class="hint">La da el área de sistemas. Ejemplo: http://192.168.1.50:3000 o https://traslados.sanatorio.com</p><div style="height:10px"></div>
+    <label>Dirección del servidor de traslados</label><input id="srv" inputmode="url" placeholder="https://traslados.sanatorio.com" value="${esc(S.server)}">
+    <p class="hint">La da el área de sistemas. Ejemplo: https://traslados.sanatorio.com</p><div style="height:10px"></div>
     <div id="e"></div><button class="btn" id="go">Guardar y continuar</button>
     <div class="row" style="justify-content:center;flex-wrap:wrap"><button class="link" id="s-demo">🎬 Probar demo sin servidor</button><button class="link" id="s-how">ℹ️ ¿Cómo funciona?</button></div></div>`;
   $('#s-demo').onclick = elegirDemo; $('#s-how').onclick = () => { S.intro = true; S.introIdx = 0; render(); };
   $('#go').onclick = async () => {
-    const v = $('#srv').value.trim().replace(/\/+$/, ''); if (!/^https?:\/\//.test(v)) return ($('#e').innerHTML = '<div class="err">Debe empezar con http:// o https://</div>');
+    const v = $('#srv').value.trim().replace(/\/+$/, ''); if (!(window.CJ_HTTP ? /^https?:\/\//i : /^https:\/\//i).test(v)) return ($('#e').innerHTML = '<div class="err">La dirección debe empezar con https:// (conexión segura).</div>');
     try { const r = await fetch(v + '/api/health'); if (!r.ok) throw 0; S.server = v; LS.set('cj_server', v); render(); }
     catch { $('#e').innerHTML = '<div class="err">No se pudo conectar. Revisá la dirección y que el celular esté en la red del sanatorio.</div>'; }
   };
@@ -280,7 +293,7 @@ function vistaLogin(app) {
   const go = async () => {
     try {
       const r = await api('/login', 'POST', { usuario: $('#u').value, pin: $('#p').value });
-      S.token = r.token; S.user = r.usuario; LS.set('cj_token', r.token); LS.set('cj_user', r.usuario.usuario); S.demo = false;
+      S.token = r.token; S.user = r.usuario; await Sesion.guardar(r.token); LS.set('cj_user', r.usuario.usuario); S.demo = false;
       S.tab = null; await iniciarSesion();
     } catch (e) { $('#e').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
   };
@@ -427,7 +440,7 @@ function vistaMiTraslado(t) {
     ${cardTraslado(t, { compact: true })}${err}
     <button class="btn big green" id="scan-pac">${ICON('camera')} ESCANEAR PULSERA</button>
     <div class="row" style="justify-content:center;margin:2px 0 10px"><button class="link" id="man-pac">Ingresar código a mano</button><button class="link" id="liberar" style="color:#9b1c1c">Devolver traslado</button></div>`;
-  return `${steps}<div class="ok">✔ Paciente verificado: ${esc(t.paciente)}</div><div class="big-instr"><small>Paso 2 · Llevar a</small><b>${esc(t.destino)}</b></div>${err}
+  return `${steps}<div class="ok">✔ Paciente verificado: ${esc(t.paciente)}</div><div class="big-instr"><small>Paso 2 · Llevar a</small><b>${esc(t.destino)}</b></div>${t.cancelacion_solicitada_en ? (t.cancelacion_resuelta_en ? '<div class="ok">Entrega confirmada. Esperando la confirmación del conmutador.</div>' : '<div class="err">⚠ El conmutador pidió cancelar este traslado. Dejá al paciente en un lugar seguro, con personal a cargo, y confirmá la entrega.</div><button class="btn big red" id="res-canc">CONFIRMAR ENTREGA DEL PACIENTE</button>') : ''}${err}
     <button class="btn big green" id="scan-dest">${ICON('scan')} ESCANEAR QR DEL DESTINO</button>
     <div class="row" style="justify-content:center;margin:2px 0 10px"><button class="link" id="man-dest">Ingresar código a mano</button></div>
     <div class="card"><label style="margin-top:0">Nota o aviso del paciente (opcional)</label>
@@ -437,9 +450,9 @@ function vistaMiTraslado(t) {
 function bindMio(t) {
   const fin = $('#fin-ok'); if (fin) fin.onclick = () => { S.finalizado = null; S.tab = 'pend'; render(); };
   if (!t) return;
-  const retirar = async (codigo) => {
+  const retirar = async (codigo, manual = false) => {
     if (!codigo) return; S.scanErr = '';
-    try { await api(`/traslados/${t.id}/retirar`, 'POST', { codigo }); navigator.vibrate && navigator.vibrate(150); await cargar(); }
+    try { await api(`/traslados/${t.id}/retirar`, 'POST', { codigo, manual }); navigator.vibrate && navigator.vibrate(150); await cargar(); }
     catch (e) { S.scanErr = e.message; navigator.vibrate && navigator.vibrate([300, 100, 300]); beep(); render(); }
   };
   const completar = async (codigo) => {
@@ -448,9 +461,11 @@ function bindMio(t) {
     catch (e) { S.scanErr = e.message; navigator.vibrate && navigator.vibrate([300, 100, 300]); beep(); render(); }
   };
   const a = $('#scan-pac'); if (a) a.onclick = async () => retirar(await escanear('Escaneá la pulsera del paciente', S.demo ? Demo.pacienteCodigo(t.paciente_id) : null));
-  const b = $('#man-pac'); if (b) b.onclick = async () => retirar(await codigoManual('Código de la pulsera'));
+  const b = $('#man-pac'); if (b) b.onclick = async () => retirar(await codigoManual('Código de la pulsera'), true);
   const c = $('#scan-dest'); if (c) c.onclick = async () => { S.nota = $('#nota').value; completar(await escanear('Escaneá el QR del destino', S.demo ? t.destino_codigo : null)); };
   const d = $('#man-dest'); if (d) d.onclick = async () => { S.nota = $('#nota').value; completar(await codigoManual('Código del destino (ej. LUG-RX01)')); };
+  const rc = $('#res-canc'); if (rc) rc.onclick = () => modal(`<h3>Confirmar entrega</h3><p class="hint">Indicá dónde y a quién quedó entregado el paciente.</p><textarea id="rcn" rows="3" placeholder="Ej.: Entregado en 304-A a enfermería (Laura)"></textarea><div style="height:12px"></div><button class="btn red" id="rc-ok">Confirmar</button><button class="link" style="width:100%" onclick="cerrarModal()">Volver</button>`, () => {
+    $('#rc-ok').onclick = () => { const nota = $('#rcn').value; cerrarModal(); accion(`/traslados/${t.id}/resolver-cancelacion`, { nota }); }; });
   const n = $('#nota'); if (n) n.oninput = () => (S.nota = n.value);
   document.querySelectorAll('[data-nota]').forEach((x) => (x.onclick = () => { S.nota = (S.nota ? S.nota + ', ' : '') + x.dataset.nota; $('#nota').value = S.nota; }));
   const l = $('#liberar'); if (l) l.onclick = () => modal(`<h3>¿Devolver el traslado?</h3><p class="hint">Vuelve a la lista para que lo tome otro camillero.</p><button class="btn red" id="lib-ok">Sí, devolver</button><button class="link" style="width:100%" onclick="cerrarModal()">No</button>`, () => {
@@ -514,12 +529,15 @@ function bindNuevo() {
 function vistaCurso(activos) {
   const fin = S.traslados.filter((t) => ['COMPLETADA', 'CANCELADA'].includes(t.estado));
   const tarj = (t) => cardTraslado(t, { extra: `<div class="row" style="margin-top:8px"><span class="meta">${t.camillero ? '' : '<b style="color:#8a5a00">${AV()} Esperando camillero…</b>'}${t.aceptado_en ? 'Aceptó ' + hora(t.aceptado_en) : ''}</span><span class="sp"></span>
-    <button class="btn sm ghost" data-ev="${t.id}">Detalle</button>${['EMITIDA', 'ACEPTADA', 'EN_TRASLADO'].includes(t.estado) ? `<button class="btn sm red" data-cn="${t.id}">Cancelar</button>` : ''}</div>` });
+    <button class="btn sm ghost" data-ev="${t.id}">Detalle</button>${['EMITIDA', 'ACEPTADA'].includes(t.estado) ? `<button class="btn sm red" data-cn="${t.id}">Cancelar</button>` : ''}${t.estado === 'EN_TRASLADO' ? (t.cancelacion_resuelta_en ? `<button class="btn sm red" data-cc="${t.id}">Confirmar recepción</button>` : t.cancelacion_solicitada_en ? '<span class="meta">Cancelación solicitada…</span>' : `<button class="btn sm red" data-sc="${t.id}">Solicitar cancelación</button>`) : ''}</div>` });
   return `${tiles()}<h3 style="margin:4px 0 10px">En curso (${activos.length})</h3><div class="grid2"><div>${activos.filter((_, i) => i % 2 === 0).map(tarj).join('')}</div><div>${activos.filter((_, i) => i % 2).map(tarj).join('')}</div></div>
     ${activos.length ? '' : `<div class="empty">${bigIco('coffee')}No hay traslados en curso.</div>`}
     <h3 style="margin:14px 0 10px">Finalizados hoy (${fin.length})</h3><div class="grid2"><div>${fin.slice(0, 20).map(tarj).join('')}</div></div>`;
 }
 function bindCurso() {
+  document.querySelectorAll('[data-sc]').forEach((b) => (b.onclick = () => modal(`<h3>Solicitar cancelación</h3><p class="hint">El paciente ya fue retirado. El camillero deberá confirmar dónde lo dejó y vos confirmás la recepción.</p><label>Motivo</label><input id="mot" placeholder="Ej.: estudio suspendido"><div style="height:12px"></div><button class="btn red" id="cok">Solicitar</button>`, () => {
+    $('#cok').onclick = () => { const m = $('#mot').value; cerrarModal(); accion(`/traslados/${b.dataset.sc}/solicitar-cancelacion`, { motivo: m }); }; })));
+  document.querySelectorAll('[data-cc]').forEach((b) => (b.onclick = () => accion(`/traslados/${b.dataset.cc}/confirmar-cancelacion`, {})));
   document.querySelectorAll('[data-cn]').forEach((b) => (b.onclick = () => modal(`<h3>Cancelar traslado</h3><label>Motivo</label><input id="mot" placeholder="Ej.: estudio suspendido"><div style="height:12px"></div><button class="btn red" id="cok">Cancelar traslado</button>`, () => {
     $('#cok').onclick = () => { const m = $('#mot').value; cerrarModal(); accion(`/traslados/${b.dataset.cn}/cancelar`, { motivo: m }); }; })));
   document.querySelectorAll('[data-ev]').forEach((b) => (b.onclick = async () => {
@@ -635,8 +653,9 @@ setInterval(() => { if (S.user && !document.querySelector('.modal-bg')) cargar()
   const q = new URLSearchParams(location.search);
   S.embed = q.get('embed') === '1';
   if (q.get('demo')) { await iniciarDemo(q.get('demo'), { keep: q.get('keep') === '1', nobots: S.embed }); render(); return; }
+  if (!S.demo) S.token = await Sesion.cargar();
   if (S.token && (!NATIVE || S.server)) {
-    try { S.user = await api('/me'); await iniciarSesion(); } catch { S.token = null; }
+    try { S.user = await api('/me'); await iniciarSesion(); } catch { S.token = null; Sesion.borrar(); }
   }
   if (!S.token && !LS.get('cj_intro')) S.intro = true;
   if (NATIVE && !LS.get('cj_perm')) S.perm = true;
