@@ -1,0 +1,34 @@
+'use strict';
+const path = require('path');
+const env = process.env;
+const lista = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+
+const PRODUCCION = env.NODE_ENV === 'production';
+const MODO = String(env.MODO || (PRODUCCION ? 'propio' : 'demo')).toLowerCase();
+if (!['demo', 'propio', 'integracion'].includes(MODO)) throw new Error(`MODO inválido: ${MODO}`);
+if (PRODUCCION && MODO === 'demo') throw new Error('MODO=demo no está permitido con NODE_ENV=production');
+
+const DATA = env.DATA_DIR || path.join(__dirname, '..', 'data');
+module.exports = {
+  PRODUCCION, MODO,
+  PORT: Number(env.PORT || 3000),
+  // Demo y datos reales nunca comparten archivo por defecto.
+  DB_FILE: env.DB_FILE || path.join(DATA, MODO === 'demo' ? 'demo.db' : 'camilleros.db'),
+  BACKUP_DIR: env.BACKUP_DIR !== undefined ? env.BACKUP_DIR : (MODO === 'demo' ? '' : path.join(DATA, 'backups')),
+  BACKUP_KEEP: Number(env.BACKUP_KEEP || 14),
+  SESION_IDLE_MIN: Number(env.SESION_IDLE_MIN || 480),   // vence por inactividad (un turno)
+  SESION_MAX_H: Number(env.SESION_MAX_H || 16),          // vence siempre, aunque se use
+  TICKET_SEG: Number(env.TICKET_SEG || 30),
+  REQUIERE_HTTPS: PRODUCCION || env.REQUIRE_HTTPS === '1',
+  TRUST_PROXY: env.TRUST_PROXY || '',
+  CORS_ORIGINS: lista(env.CORS_ORIGINS || 'https://localhost,http://localhost,capacitor://localhost'),
+  PIN_MIN: MODO === 'demo' ? 4 : 6,
+  PIN_MAX: 12,
+  ADMIN_PIN: env.ADMIN_PIN || '',
+  INGRESOS_API_KEY: env.INGRESOS_API_KEY || '',
+  INGRESOS_URL: env.INGRESOS_URL || '',
+  INGRESOS_TOKEN: env.INGRESOS_TOKEN || '',
+  INGRESOS_SYNC_MIN: Number(env.INGRESOS_SYNC_MIN || 5),
+  WWW: path.join(__dirname, '..', '..', 'www'),
+  MIGRACIONES: path.join(__dirname, '..', 'migrations'),
+};
