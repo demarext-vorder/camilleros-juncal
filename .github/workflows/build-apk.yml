@@ -82,7 +82,7 @@ jobs:
           name: Camilleros-Juncal-APK
           path: Camilleros-Juncal.apk
 
-      - name: Publicar prueba (pre-lanzamiento: no activa el aviso de actualización de la v1)
+      - name: "Publicar prueba (pre-lanzamiento, no activa el aviso de actualización de la v1)"
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
