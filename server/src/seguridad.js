@@ -35,7 +35,7 @@ module.exports = function crear(db) {
   }
   function verificarCadena() {
     let prev = '', n = 0;
-    for (const e of db.prepare('SELECT * FROM eventos WHERE hash IS NOT NULL ORDER BY id').iterate()) {
+    for (const e of db.prepare("SELECT * FROM eventos WHERE hash IS NOT NULL ORDER BY id").all()) {
       const h = sha([e.prev_hash, e.traslado_id, e.ts, e.usuario || '', e.tipo, e.detalle || ''].join('|'));
       if (e.prev_hash !== prev || h !== e.hash) return { ok: false, evento_id: e.id, verificados: n };
       prev = e.hash; n++;

@@ -35,8 +35,8 @@ jobs:
       - name: Probar el servidor (node >= 22.5)
         run: |
           mkdir -p $RUNNER_TEMP/n22 && cd $RUNNER_TEMP/n22
-          curl -fsSL https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz | tar -xJ --strip-components=1
-          cd "$GITHUB_WORKSPACE/server" && npm ci && PATH="$RUNNER_TEMP/n22/bin:$PATH" npm test
+          curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.xz | tar -xJ --strip-components=1
+          cd "$GITHUB_WORKSPACE/server" && npm ci && "$RUNNER_TEMP/n22/bin/node" --test --test-concurrency=4 test/*.test.js
 
       - name: Firma del APK
         env:
