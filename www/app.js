@@ -26,7 +26,7 @@ const S = {
   token: null, user: null, ws: null,
   tab: null, traslados: [], hist: [], equipo: [], stats: null, lugares: [],
   alertados: new Set(), conectado: false, admin: 'usuarios',
-  form: { pac: null, destino: '', prioridad: 'normal', req: [], nota: '', origen: '' },
+  form: { pac: null, destino: '', destinos: [], idaVuelta: false, origenLugar: '', medio: '', accesorios: [], prioridad: 'normal', req: [], nota: '', origen: '' },
   scanErr: '', nota: '', demo: false, embed: false, intro: false, introIdx: 0,
 };
 /* Sesión: en Android se guarda cifrada (Keystore); en el navegador, solo mientras dure la pestaña. Nunca en localStorage. */
@@ -671,12 +671,22 @@ function vistaNuevo() {
     <label>Paciente (nombre, DNI o cama)</label>
     ${F.pac ? `<div class="sel-pac"><div class="row"><b>${esc(F.pac.nombre)}</b><span class="sp"></span><button class="link" id="pac-x" style="padding:0">cambiar</button></div><div class="meta">DNI ${esc(F.pac.dni)} · ${esc(F.pac.historia || '')} · ${esc(F.pac.sector || '')} cama ${esc(F.pac.cama || '—')}</div></div>`
       : `<input id="q" autocomplete="off" placeholder="Buscar paciente…"><div id="res"></div>`}
-    <label>Retirar de</label><input id="origen" value="${esc(F.origen || (F.pac ? [F.pac.sector, F.pac.cama].filter(Boolean).join(' · ') : ''))}" placeholder="Sector / cama">
+    <label>Retirar de</label><input id="origen" value="${esc(F.origen || (F.pac ? [F.pac.sector, F.pac.cama].filter(Boolean).join(' · ') : ''))}" placeholder="Sector / cama" list="origenes-cat">
+    <datalist id="origenes-cat">${S.lugares.map((l) => `<option value="${esc(l.nombre)}">`).join('')}</datalist>
     <label>Destino</label><select id="dest"><option value="">Elegir destino…</option>${S.lugares.map((l) => `<option value="${l.id}" ${String(F.destino) === String(l.id) ? 'selected' : ''}>${esc(l.nombre)}</option>`).join('')}</select>
+    ${S.catalogos && !S.demo ? `
+    <div class="meta" style="margin:4px 0 2px">Próximos destinos (opcional, en orden)</div>
+    ${F.destinos.map((d, i) => `<div class="row" style="gap:6px;margin-bottom:4px"><span class="pill">${i + 2}. ${esc(d.nombre)}</span><span class="sp"></span><button class="link" data-destx="${i}" style="padding:0">quitar</button></div>`).join('')}
+    <div class="row" style="gap:6px"><select id="dest-extra" style="flex:1"><option value="">+ Agregar otro destino…</option>${S.lugares.map((l) => `<option value="${l.id}">${esc(l.nombre)}</option>`).join('')}</select><button class="btn ghost sm" id="dest-add">Agregar</button></div>
+    <label style="margin-top:8px"><input type="checkbox" id="ida-v" ${F.idaVuelta ? 'checked' : ''}> Es ida y vuelta (vuelve al lugar de origen)</label>
+    ${F.idaVuelta ? `<label>Lugar de origen (para el regreso)</label><select id="origen-lugar"><option value="">Elegir…</option>${S.lugares.map((l) => `<option value="${l.id}" ${String(F.origenLugar) === String(l.id) ? 'selected' : ''}>${esc(l.nombre)}</option>`).join('')}</select>` : ''}
+    ${S.catalogos.medios_transporte?.length ? `<label>Medio de transporte</label><select id="medio"><option value="">Sin especificar</option>${S.catalogos.medios_transporte.map((m) => `<option value="${m.id}" ${String(F.medio) === String(m.id) ? 'selected' : ''}>${esc(m.nombre)}</option>`).join('')}</select>` : ''}
+    ` : ''}
     ${S.catalogos && S.catalogos.tipos_traslado ? `<label>Tipo de traslado</label><select id="tipo-t">${S.catalogos.tipos_traslado.map((x) => `<option value="${x.id}" ${String(F.tipo) === String(x.id) ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('')}</select>
     <label>Asignar a (opcional)</label><select id="asig"><option value="">Todos los camilleros en turno</option>${turno.map((e) => `<option value="${e.id}" ${String(F.asig) === String(e.id) ? 'selected' : ''}>${esc(e.nombre)}</option>`).join('')}</select>` : ''}
     <label>Prioridad</label><div class="seg"><button data-pr="normal" class="${F.prioridad === 'normal' ? 'on' : ''}">Normal</button><button data-pr="urgente" class="${F.prioridad === 'urgente' ? 'on u' : ''}">🚨 Urgente</button></div>
     <label>Requerimientos</label><div class="chips">${REQS.map((r) => `<button class="chip ${F.req.includes(r) ? 'sel' : ''}" data-rq="${r}">${r}</button>`).join('')}</div>
+    ${S.catalogos?.accesorios?.length && !S.demo ? `<label>Accesorios y cuidados (se verifican al retirar)</label><div class="chips">${S.catalogos.accesorios.map((a) => `<button class="chip ${F.accesorios.includes(String(a.id)) ? 'sel' : ''}" data-acc="${a.id}">${esc(a.nombre)}${a.requiere_verificacion ? ' 🔒' : ''}</button>`).join('')}</div>` : ''}
     <label>Nota para el camillero</label><textarea id="nota-e" placeholder="Opcional">${esc(F.nota)}</textarea>
     <div id="err"></div><div style="height:10px"></div><button class="btn big" id="emitir">${ICON('mega')} EMITIR AVISO A CAMILLEROS</button></div></div>
     <div><div class="card"><b>Últimos traslados</b>${S.traslados.slice(0, 6).map((t) => `<div class="team"><div style="flex:1"><b>${esc(t.paciente)}</b><div class="meta">→ ${esc(t.destino)} · ${t.camillero ? esc(t.camillero) : 'sin asignar'}</div></div><span class="pill e-${t.estado}">${t.fase ? FASE[t.fase] : ESTADO[t.estado]}</span></div>`).join('') || '<div class="meta" style="padding:10px 0">Sin movimientos hoy.</div>'}</div></div></div>`;
@@ -691,14 +701,37 @@ function bindNuevo() {
     document.querySelectorAll('.pick').forEach((b) => (b.onclick = () => { F.pac = JSON.parse(b.dataset.p); F.origen = ''; if (F.pac.oxigeno && !F.req.includes('Oxígeno')) F.req.push('Oxígeno'); if (F.pac.aislamiento && !F.req.includes('Aislamiento')) F.req.push('Aislamiento'); render(); }));
   }, 250); };
   const x = $('#pac-x'); if (x) x.onclick = () => { F.pac = null; render(); };
-  const keep = () => { const tt = $('#tipo-t'), as = $('#asig'); if (tt) F.tipo = tt.value; if (as) F.asig = as.value; F.origen = $('#origen').value; F.destino = $('#dest').value; F.nota = $('#nota-e').value; };
+  const keep = () => {
+    const tt = $('#tipo-t'), as = $('#asig'), iv = $('#ida-v'), ol = $('#origen-lugar'), md = $('#medio');
+    if (tt) F.tipo = tt.value; if (as) F.asig = as.value;
+    F.origen = $('#origen').value; F.destino = $('#dest').value; F.nota = $('#nota-e').value;
+    if (iv) F.idaVuelta = iv.checked; if (ol) F.origenLugar = ol.value; if (md) F.medio = md.value;
+  };
   document.querySelectorAll('[data-pr]').forEach((b) => (b.onclick = () => { keep(); F.prioridad = b.dataset.pr; render(); }));
   document.querySelectorAll('[data-rq]').forEach((b) => (b.onclick = () => { keep(); const r = b.dataset.rq; F.req = F.req.includes(r) ? F.req.filter((y) => y !== r) : [...F.req, r]; render(); }));
+  document.querySelectorAll('[data-acc]').forEach((b) => (b.onclick = () => { keep(); const a = b.dataset.acc; F.accesorios = F.accesorios.includes(a) ? F.accesorios.filter((y) => y !== a) : [...F.accesorios, a]; render(); }));
+  document.querySelectorAll('[data-destx]').forEach((b) => (b.onclick = () => { keep(); F.destinos.splice(Number(b.dataset.destx), 1); render(); }));
+  const da = $('#dest-add'); if (da) da.onclick = () => {
+    keep(); const sel = $('#dest-extra'), id = sel.value; if (!id) return;
+    const l = S.lugares.find((x) => String(x.id) === id); if (!l) return;
+    F.destinos = [...F.destinos, { id: l.id, nombre: l.nombre }]; render();
+  };
+  const iv = $('#ida-v'); if (iv) iv.onchange = () => { keep(); render(); };
   $('#emitir').onclick = async () => {
     keep(); if (!F.pac) return ($('#err').innerHTML = '<div class="err">Elegí un paciente</div>'); if (!F.destino) return ($('#err').innerHTML = '<div class="err">Elegí el destino</div>');
-    try { const nt = await api('/traslados', 'POST', { paciente_id: F.pac.id, destino_id: Number(F.destino), prioridad: F.prioridad, requisitos: F.req.join(', '), nota: F.nota, origen: F.origen, ...(F.tipo ? { tipo_traslado_id: Number(F.tipo) } : {}), ...(F.asig ? { asignado_a: Number(F.asig) } : {}) });
-      if (S.demo && !S.embed) Demo.lucia(nt); S.form = { pac: null, destino: '', prioridad: 'normal', req: [], nota: '', origen: '', tipo: '', asig: '' }; toast('Aviso enviado a los camilleros en turno ✔'); S.tab = 'curso'; await cargar(); }
-    catch (e) { $('#err').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+    if (F.idaVuelta && !F.origenLugar) return ($('#err').innerHTML = '<div class="err">Para ida y vuelta, elegí el lugar de origen</div>');
+    const destinos = [Number(F.destino), ...F.destinos.map((d) => Number(d.id))];
+    try {
+      const nt = await api('/traslados', 'POST', {
+        paciente_id: F.pac.id, destinos, prioridad: F.prioridad, requisitos: F.req.join(', '), nota: F.nota, origen: F.origen,
+        ...(F.tipo ? { tipo_traslado_id: Number(F.tipo) } : {}), ...(F.asig ? { asignado_a: Number(F.asig) } : {}),
+        ...(F.idaVuelta ? { ida_y_vuelta: true, origen_lugar_id: Number(F.origenLugar) } : F.origenLugar ? { origen_lugar_id: Number(F.origenLugar) } : {}),
+        ...(F.medio ? { medio_transporte_id: Number(F.medio) } : {}), ...(F.accesorios.length ? { accesorios: F.accesorios.map(Number) } : {}),
+      });
+      if (S.demo && !S.embed) Demo.lucia(nt);
+      S.form = { pac: null, destino: '', destinos: [], idaVuelta: false, origenLugar: '', medio: '', accesorios: [], prioridad: 'normal', req: [], nota: '', origen: '', tipo: '', asig: '' };
+      toast('Aviso enviado a los camilleros en turno ✔'); S.tab = 'curso'; await cargar();
+    } catch (e) { $('#err').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
   };
 }
 const FILTROS = [['todos', 'Todos'], ['pend', 'Pendientes'], ['marcha', 'En marcha'], ['alerta', '⚠ Demorados'], ['post', 'Postergados'], ['fin', 'Finalizados']];
