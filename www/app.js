@@ -100,6 +100,7 @@ const cerrarModal = () => { $('#modal-root').innerHTML = ''; };
 document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('[data-cerrar]')) cerrarModal(); }); // sin handlers inline (CSP)
 const hace = (iso) => { const m = Math.max(0, Math.round((Date.now() - new Date(iso)) / 60000)); return m < 1 ? 'recién' : m < 60 ? `hace ${m} min` : `hace ${Math.floor(m / 60)} h ${m % 60} min`; };
 const hora = (iso) => (iso ? new Date(iso).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false }) : '—');
+const FASE = { PENDIENTE: 'Pendiente', ASIGNADO: 'Asignado', ACEPTADO: 'Aceptado', EN_CAMINO_ORIGEN: 'Yendo al origen', ORIGEN_VERIFICADO: 'En el origen', PACIENTE_VERIFICADO: 'Paciente verificado', EN_TRASLADO: 'En traslado', DEMORADO: 'Demorado', PAUSADO: 'Pausado', REANUDADO: 'En traslado', EN_DESTINO: 'En destino', ESPERANDO_RECEPCION: 'Esperando recepción', RETORNANDO: 'Retornando', FINALIZADO: 'Finalizado', CANCELADO: 'Cancelado', POSTERGADO: 'Postergado' };
 const ESTADO = { EMITIDA: 'Pendiente', ACEPTADA: 'Aceptado', EN_TRASLADO: 'En traslado', COMPLETADA: 'Finalizado', CANCELADA: 'Cancelado', POSTERGADA: 'Postergado' };
 const esDespacho = () => S.user && (S.user.rol === 'conmutador' || S.user.rol === 'admin');
 
@@ -223,7 +224,7 @@ function onMensaje(m) {
     if (!miActivo()) alertaNueva(m.traslado);
   }
   if (m.tipo === 'actualizada' && S.user.rol === 'camillero' && m.traslado && m.traslado.camillero_id !== S.user.id && !m.cancelada) {
-    const a = $('.alert-bg'); if (a && a.dataset.id == m.traslado.id) { a.remove(); stopAlarm(); toast(`${m.traslado.camillero || 'Otro camillero'} tomó el traslado`); }
+    const a = $('.alert-bg'); if (a && a.dataset.id == m.traslado.id && !(m.traslado.estado === 'EMITIDA')) { a.remove(); stopAlarm(); toast(m.traslado.estado === 'POSTERGADA' ? 'El conmutador postergó el traslado' : m.traslado.estado === 'CANCELADA' ? 'El conmutador canceló el traslado' : `${m.traslado.camillero || 'Otro camillero'} tomó el traslado`); }
   }
   if (m.tipo === 'actualizada' && m.cancelada && S.user.rol === 'camillero' && m.traslado.camillero_id === S.user.id) toast('⚠ El conmutador canceló tu traslado', 6000);
   if (m.cancelacion_solicitada && S.user.rol === 'camillero') { navigator.vibrate && navigator.vibrate([300, 100, 300]); toast('⚠ El conmutador pidió cancelar el traslado. Confirmá la entrega del paciente.', 8000); }
@@ -440,7 +441,7 @@ function cardTraslado(t, opts = {}) {
     ...rq.map((x) => `<span class="chip ${/ox[ií]geno|aislamiento/i.test(x) ? 'warn' : ''}">${esc(x)}</span>`)].join('');
   return `<div class="card ${t.prioridad === 'urgente' && t.estado === 'EMITIDA' ? 'urg' : ''}">
     ${opts.compact ? '' : `<div class="row"><span class="pill ${t.prioridad === 'urgente' ? 'urg' : 'norm'}">${t.prioridad === 'urgente' ? '🚨 URGENTE' : 'NORMAL'}</span>
-    <span class="pill e-${t.estado}">${ESTADO[t.estado]}</span><span class="sp"></span><span class="meta">${hace(t.emitido_en)}</span></div>`}
+    <span class="pill e-${t.estado}">${t.fase ? FASE[t.fase] : ESTADO[t.estado]}</span><span class="sp"></span><span class="meta">${hace(t.emitido_en)}</span></div>`}
     <div class="pname">${esc(t.paciente)}</div><div class="meta">DNI ${esc(t.dni)} · Cama ${esc(t.cama || '—')}</div>
     ${opts.compact ? '' : `<div class="route"><div class="rl"><i></i><u></u><i class="d"></i></div><div class="rt"><div><small>Retirar de</small><b>${esc(t.origen || '—')}</b></div><div><small>Llevar a</small><b>${esc(t.destino)}</b></div></div></div>`}
     ${opts.compact ? `<div class="meta"><b>Llevar a:</b> ${esc(t.destino)}</div>` : ''}<div class="chips">${flags}</div>${t.camillero ? `<div class="resp">${AV()} Camillero responsable: <b>${esc(t.camillero)}</b></div>` : ''}${t.nota_emision ? `<div class="meta">📝 ${esc(t.nota_emision)}</div>` : ''}${opts.extra || ''}</div>`;
@@ -572,7 +573,7 @@ function bindMio(t) {
 function vistaDespacho(app) {
   const admin = S.user.rol === 'admin';
   if (!S.tab) S.tab = 'nuevo';
-  const activos = S.traslados.filter((t) => ['EMITIDA', 'ACEPTADA', 'EN_TRASLADO'].includes(t.estado));
+  const activos = S.traslados.filter((t) => ['EMITIDA', 'ACEPTADA', 'EN_TRASLADO', 'POSTERGADA'].includes(t.estado));
   const tabs = [['nuevo', 'plus', 'Nuevo'], ['curso', 'bed', 'En curso'], ['equipo', 'users', 'Equipo']].concat(admin ? [['admin', 'gear', 'Admin']] : []);
   let body = S.tab === 'nuevo' ? vistaNuevo() : S.tab === 'curso' ? vistaCurso(activos) : S.tab === 'equipo' ? vistaEquipo() : vistaAdmin();
   app.innerHTML = `${header((S.user.rol === 'admin' ? '⚙️ ' : '☎️ ') + S.user.nombre)}
@@ -596,11 +597,13 @@ function vistaNuevo() {
       : `<input id="q" autocomplete="off" placeholder="Buscar paciente…"><div id="res"></div>`}
     <label>Retirar de</label><input id="origen" value="${esc(F.origen || (F.pac ? [F.pac.sector, F.pac.cama].filter(Boolean).join(' · ') : ''))}" placeholder="Sector / cama">
     <label>Destino</label><select id="dest"><option value="">Elegir destino…</option>${S.lugares.map((l) => `<option value="${l.id}" ${String(F.destino) === String(l.id) ? 'selected' : ''}>${esc(l.nombre)}</option>`).join('')}</select>
+    ${S.catalogos && S.catalogos.tipos_traslado ? `<label>Tipo de traslado</label><select id="tipo-t">${S.catalogos.tipos_traslado.map((x) => `<option value="${x.id}" ${String(F.tipo) === String(x.id) ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('')}</select>
+    <label>Asignar a (opcional)</label><select id="asig"><option value="">Todos los camilleros en turno</option>${turno.map((e) => `<option value="${e.id}" ${String(F.asig) === String(e.id) ? 'selected' : ''}>${esc(e.nombre)}</option>`).join('')}</select>` : ''}
     <label>Prioridad</label><div class="seg"><button data-pr="normal" class="${F.prioridad === 'normal' ? 'on' : ''}">Normal</button><button data-pr="urgente" class="${F.prioridad === 'urgente' ? 'on u' : ''}">🚨 Urgente</button></div>
     <label>Requerimientos</label><div class="chips">${REQS.map((r) => `<button class="chip ${F.req.includes(r) ? 'sel' : ''}" data-rq="${r}">${r}</button>`).join('')}</div>
     <label>Nota para el camillero</label><textarea id="nota-e" placeholder="Opcional">${esc(F.nota)}</textarea>
     <div id="err"></div><div style="height:10px"></div><button class="btn big" id="emitir">${ICON('mega')} EMITIR AVISO A CAMILLEROS</button></div></div>
-    <div><div class="card"><b>Últimos traslados</b>${S.traslados.slice(0, 6).map((t) => `<div class="team"><div style="flex:1"><b>${esc(t.paciente)}</b><div class="meta">→ ${esc(t.destino)} · ${t.camillero ? esc(t.camillero) : 'sin asignar'}</div></div><span class="pill e-${t.estado}">${ESTADO[t.estado]}</span></div>`).join('') || '<div class="meta" style="padding:10px 0">Sin movimientos hoy.</div>'}</div></div></div>`;
+    <div><div class="card"><b>Últimos traslados</b>${S.traslados.slice(0, 6).map((t) => `<div class="team"><div style="flex:1"><b>${esc(t.paciente)}</b><div class="meta">→ ${esc(t.destino)} · ${t.camillero ? esc(t.camillero) : 'sin asignar'}</div></div><span class="pill e-${t.estado}">${t.fase ? FASE[t.fase] : ESTADO[t.estado]}</span></div>`).join('') || '<div class="meta" style="padding:10px 0">Sin movimientos hoy.</div>'}</div></div></div>`;
 }
 function bindNuevo() {
   const F = S.form;
@@ -612,25 +615,56 @@ function bindNuevo() {
     document.querySelectorAll('.pick').forEach((b) => (b.onclick = () => { F.pac = JSON.parse(b.dataset.p); F.origen = ''; if (F.pac.oxigeno && !F.req.includes('Oxígeno')) F.req.push('Oxígeno'); if (F.pac.aislamiento && !F.req.includes('Aislamiento')) F.req.push('Aislamiento'); render(); }));
   }, 250); };
   const x = $('#pac-x'); if (x) x.onclick = () => { F.pac = null; render(); };
-  const keep = () => { F.origen = $('#origen').value; F.destino = $('#dest').value; F.nota = $('#nota-e').value; };
+  const keep = () => { const tt = $('#tipo-t'), as = $('#asig'); if (tt) F.tipo = tt.value; if (as) F.asig = as.value; F.origen = $('#origen').value; F.destino = $('#dest').value; F.nota = $('#nota-e').value; };
   document.querySelectorAll('[data-pr]').forEach((b) => (b.onclick = () => { keep(); F.prioridad = b.dataset.pr; render(); }));
   document.querySelectorAll('[data-rq]').forEach((b) => (b.onclick = () => { keep(); const r = b.dataset.rq; F.req = F.req.includes(r) ? F.req.filter((y) => y !== r) : [...F.req, r]; render(); }));
   $('#emitir').onclick = async () => {
     keep(); if (!F.pac) return ($('#err').innerHTML = '<div class="err">Elegí un paciente</div>'); if (!F.destino) return ($('#err').innerHTML = '<div class="err">Elegí el destino</div>');
-    try { const nt = await api('/traslados', 'POST', { paciente_id: F.pac.id, destino_id: Number(F.destino), prioridad: F.prioridad, requisitos: F.req.join(', '), nota: F.nota, origen: F.origen });
-      if (S.demo && !S.embed) Demo.lucia(nt); S.form = { pac: null, destino: '', prioridad: 'normal', req: [], nota: '', origen: '' }; toast('Aviso enviado a los camilleros en turno ✔'); S.tab = 'curso'; await cargar(); }
+    try { const nt = await api('/traslados', 'POST', { paciente_id: F.pac.id, destino_id: Number(F.destino), prioridad: F.prioridad, requisitos: F.req.join(', '), nota: F.nota, origen: F.origen, ...(F.tipo ? { tipo_traslado_id: Number(F.tipo) } : {}), ...(F.asig ? { asignado_a: Number(F.asig) } : {}) });
+      if (S.demo && !S.embed) Demo.lucia(nt); S.form = { pac: null, destino: '', prioridad: 'normal', req: [], nota: '', origen: '', tipo: '', asig: '' }; toast('Aviso enviado a los camilleros en turno ✔'); S.tab = 'curso'; await cargar(); }
     catch (e) { $('#err').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
   };
 }
+const FILTROS = [['todos', 'Todos'], ['pend', 'Pendientes'], ['marcha', 'En marcha'], ['alerta', '⚠ Demorados'], ['post', 'Postergados'], ['fin', 'Finalizados']];
+const enFiltro = (t, f) => ({ todos: ['EMITIDA', 'ACEPTADA', 'EN_TRASLADO', 'POSTERGADA'].includes(t.estado), pend: ['PENDIENTE', 'ASIGNADO'].includes(t.fase) || t.estado === 'EMITIDA',
+  marcha: ['ACEPTADA', 'EN_TRASLADO'].includes(t.estado), alerta: !!t.alerta_demora || ['DEMORADO', 'PAUSADO'].includes(t.fase), post: t.estado === 'POSTERGADA', fin: ['COMPLETADA', 'CANCELADA'].includes(t.estado) }[f]);
+const minutos = (seg) => (seg == null ? '–' : seg < 60 ? '<1 min' : Math.round(seg / 60) + ' min');
+function accionesCurso(t) {
+  const B = (k, txt, cls = 'ghost') => `<button class="btn sm ${cls}" data-${k}="${t.id}">${txt}</button>`;
+  let a = B('ev', 'Detalle');
+  if (t.fase) {
+    if (['PENDIENTE', 'ASIGNADO'].includes(t.fase)) a += B('as', t.fase === 'ASIGNADO' ? 'Cambiar asignación' : 'Asignar') + B('po', 'Postergar');
+    if (['ACEPTADO', 'EN_CAMINO_ORIGEN', 'ORIGEN_VERIFICADO'].includes(t.fase)) a += B('ra', 'Reasignar');
+    if (t.fase === 'POSTERGADO') a += B('re', 'Reactivar', '');
+  }
+  if (['EMITIDA', 'ACEPTADA', 'POSTERGADA'].includes(t.estado) && !(t.fase && ['PACIENTE_VERIFICADO'].includes(t.fase) && false)) a += B('cn', 'Cancelar', 'red');
+  if (t.estado === 'EN_TRASLADO') a += t.cancelacion_resuelta_en ? B('cc', 'Confirmar recepción', 'red') : t.cancelacion_solicitada_en ? '<span class="meta">Cancelación solicitada…</span>' : B('sc', 'Solicitar cancelación', 'red');
+  return a;
+}
 function vistaCurso(activos) {
-  const fin = S.traslados.filter((t) => ['COMPLETADA', 'CANCELADA'].includes(t.estado));
-  const tarj = (t) => cardTraslado(t, { extra: `<div class="row" style="margin-top:8px"><span class="meta">${t.camillero ? '' : '<b style="color:var(--amber)">${AV()} Esperando camillero…</b>'}${t.aceptado_en ? 'Aceptó ' + hora(t.aceptado_en) : ''}</span><span class="sp"></span>
-    <button class="btn sm ghost" data-ev="${t.id}">Detalle</button>${['EMITIDA', 'ACEPTADA'].includes(t.estado) ? `<button class="btn sm red" data-cn="${t.id}">Cancelar</button>` : ''}${t.estado === 'EN_TRASLADO' ? (t.cancelacion_resuelta_en ? `<button class="btn sm red" data-cc="${t.id}">Confirmar recepción</button>` : t.cancelacion_solicitada_en ? '<span class="meta">Cancelación solicitada…</span>' : `<button class="btn sm red" data-sc="${t.id}">Solicitar cancelación</button>`) : ''}</div>` });
-  return `${tiles()}<h3 style="margin:4px 0 10px">En curso (${activos.length})</h3><div class="grid2"><div>${activos.filter((_, i) => i % 2 === 0).map(tarj).join('')}</div><div>${activos.filter((_, i) => i % 2).map(tarj).join('')}</div></div>
-    ${activos.length ? '' : `<div class="empty">${bigIco('coffee')}No hay traslados en curso.</div>`}
-    <h3 style="margin:14px 0 10px">Finalizados hoy (${fin.length})</h3><div class="grid2"><div>${fin.slice(0, 20).map(tarj).join('')}</div></div>`;
+  const f = S.filtro || 'todos';
+  const lista = S.traslados.filter((t) => enFiltro(t, f)).sort((x, y) => (y.alerta_demora ? 1 : 0) - (x.alerta_demora ? 1 : 0) || (y.prioridad === 'urgente') - (x.prioridad === 'urgente'));
+  const cuenta = (k) => S.traslados.filter((t) => enFiltro(t, k)).length;
+  const tarj = (t) => cardTraslado(t, { extra: `${t.alerta_demora ? '<div class="err" style="margin:8px 0">⚠ Lleva demasiado tiempo en este estado</div>' : ''}${t.pausa_activa ? `<div class="meta">⏸ ${esc(t.pausa_activa.motivo)}</div>` : ''}${t.postergado_motivo ? `<div class="meta">Postergado: ${esc(t.postergado_motivo)}</div>` : ''}
+    <div class="meta">${t.camillero ? '' : t.asignado_a ? 'Asignado, esperando aceptación' : ['EMITIDA'].includes(t.estado) ? 'Esperando camillero…' : ''}${t.aceptado_en ? 'Aceptó ' + hora(t.aceptado_en) : ''}${t.total_seg != null ? ' · ' + minutos(t.total_seg) + ' en total' : ''}${t.espera_seg ? ' · ' + minutos(t.espera_seg) + ' de espera' : ''}</div>
+    <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px">${accionesCurso(t)}</div>` });
+  return `${tiles()}<div class="chips" id="filtros">${FILTROS.map(([k, n]) => `<button class="chip ${f === k ? 'sel on' : ''}" data-f="${k}">${n} (${cuenta(k)})</button>`).join('')}</div>
+    <div class="grid2"><div>${lista.filter((_, i) => i % 2 === 0).map(tarj).join('')}</div><div>${lista.filter((_, i) => i % 2).map(tarj).join('')}</div></div>
+    ${lista.length ? '' : `<div class="empty">${bigIco('coffee')}No hay traslados en esta vista.</div>`}`;
+}
+function elegirCamillero(titulo, ayuda, alElegir, quitar) {
+  const turno = S.equipo.filter((e) => e.en_turno);
+  modal(`<h3>${titulo}</h3><p class="hint">${ayuda}</p>${turno.map((e) => `<button class="btn ghost" data-cam="${e.id}" style="margin-bottom:8px">${esc(e.nombre)} <small>· ${e.ocupado ? 'en traslado' : 'disponible'}</small></button>`).join('') || '<div class="meta">No hay camilleros en turno.</div>'}${quitar ? '<button class="link" id="cam-q" style="width:100%">Quitar asignación (queda para todos)</button>' : ''}`, () => {
+    document.querySelectorAll('[data-cam]').forEach((b) => (b.onclick = () => { cerrarModal(); alElegir(Number(b.dataset.cam)); }));
+    const q = $('#cam-q'); if (q) q.onclick = () => { cerrarModal(); alElegir(null); }; });
 }
 function bindCurso() {
+  document.querySelectorAll('[data-f]').forEach((b) => (b.onclick = () => { S.filtro = b.dataset.f; render(); }));
+  document.querySelectorAll('[data-as]').forEach((b) => (b.onclick = () => elegirCamillero('Asignar traslado', 'Solo ese camillero lo verá como suyo hasta que lo acepte.', (id) => accion(`/traslados/${b.dataset.as}/asignar`, { camillero_id: id }), true)));
+  document.querySelectorAll('[data-ra]').forEach((b) => (b.onclick = () => elegirCamillero('Reasignar traslado', 'El camillero actual aún no tiene al paciente: el traslado vuelve a quedar asignado al nuevo camillero.', (id) => id && accion(`/traslados/${b.dataset.ra}/reasignar`, { camillero_id: id }))));
+  document.querySelectorAll('[data-re]').forEach((b) => (b.onclick = () => accion(`/traslados/${b.dataset.re}/reactivar`, {})));
+  document.querySelectorAll('[data-po]').forEach((b) => (b.onclick = () => modal(`<h3>Postergar traslado</h3><p class="hint">Sale de la lista de los camilleros hasta que lo reactives.</p><label>Motivo</label><input id="mot" maxlength="200" placeholder="Ej.: paciente en estudio"><div style="height:12px"></div><button class="btn" id="cok">Postergar</button>`, () => {
+    $('#cok').onclick = () => { const m = $('#mot').value; cerrarModal(); accion(`/traslados/${b.dataset.po}/postergar`, { motivo: m }); }; })));
   document.querySelectorAll('[data-sc]').forEach((b) => (b.onclick = () => modal(`<h3>Solicitar cancelación</h3><p class="hint">El paciente ya fue retirado. El camillero deberá confirmar dónde lo dejó y vos confirmás la recepción.</p><label>Motivo</label><input id="mot" placeholder="Ej.: estudio suspendido"><div style="height:12px"></div><button class="btn red" id="cok">Solicitar</button>`, () => {
     $('#cok').onclick = () => { const m = $('#mot').value; cerrarModal(); accion(`/traslados/${b.dataset.sc}/solicitar-cancelacion`, { motivo: m }); }; })));
   document.querySelectorAll('[data-cc]').forEach((b) => (b.onclick = () => accion(`/traslados/${b.dataset.cc}/confirmar-cancelacion`, {})));
