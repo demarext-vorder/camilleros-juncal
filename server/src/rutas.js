@@ -102,26 +102,52 @@ module.exports = function rutas(app, { db, seg, ws, cfg, backups }) {
   });
 
   /* ---------- pacientes y lugares ---------- */
+  /**
+   * Punto ÚNICO de alta/actualización de pacientes: lo usan por igual la importación CSV/JSON, la
+   * integración con Ingresos, el adaptador hospitalario y las altas manuales (admin.js). Así ninguna
+   * vía puede saltear las mismas validaciones.
+   *  - No borra pacientes dados de alta en el sanatorio desde acá (solo agrega/actualiza).
+   *  - Nunca pisa la pulsera de un paciente con un traslado activo (EMITIDA/ACEPTADA/EN_TRASLADO/POSTERGADA):
+   *    es la protección de identidad que antes solo tenía el adaptador hospitalario.
+   *  - Si dos registros del mismo lote traen la misma pulsera para DNI distintos, se descarta la repetida
+   *    (ambigüedad) en vez de dejar dos pacientes con el mismo código.
+   *  - Una actualización con un campo vacío no borra el valor ya cargado (actualización parcial).
+   * Devuelve {importados, protegidos, rechazados, duplicados} para que cada vía pueda auditar e informar.
+   */
   function upsertPacientes(lista) {
+    const activos = new Map(db.prepare(
+      "SELECT p.dni, p.pulsera FROM pacientes p JOIN traslados t ON t.paciente_id=p.id WHERE t.estado IN ('EMITIDA','ACEPTADA','EN_TRASLADO','POSTERGADA')"
+    ).all().map((x) => [x.dni, x.pulsera]));
+    const existentes = new Map(db.prepare('SELECT dni,historia,cama,sector,aislamiento,oxigeno,movilidad,numero_admision,habitacion,piso,pulsera FROM pacientes').all().map((x) => [x.dni, x]));
     const ins = db.prepare(`INSERT INTO pacientes (dni,historia,nombre,cama,sector,pulsera,aislamiento,oxigeno,movilidad,actualizado,numero_admision,habitacion,piso)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(dni) DO UPDATE SET numero_admision=excluded.numero_admision, habitacion=excluded.habitacion, piso=excluded.piso, historia=excluded.historia, nombre=excluded.nombre, cama=excluded.cama,
       sector=excluded.sector, pulsera=excluded.pulsera, aislamiento=excluded.aislamiento, oxigeno=excluded.oxigeno,
       movilidad=excluded.movilidad, actualizado=excluded.actualizado`);
-    let n = 0;
+    let importados = 0, protegidos = 0, rechazados = 0;
+    const pulseraUsada = new Map(); // pulsera (en este lote) -> primer dni que la usó
+    let duplicados = 0;
     tx(() => {
       for (const r of lista.slice(0, 20000)) {
         const dni = String(r.dni ?? r.documento ?? '').replace(/\D/g, '').slice(0, 12);
         const nombre = txt(r.nombre ?? r.apellido_nombre ?? r.paciente, 120);
-        if (!dni || !nombre) continue;
+        if (!dni || !nombre) { rechazados++; continue; }
         const bool = (v) => (['1', 'true', 'si', 'sí', 's', 'x'].includes(String(v ?? '').toLowerCase()) ? 1 : 0);
         const mov = String(r.movilidad).toLowerCase();
-        ins.run(dni, txt(r.historia ?? r.hc, 30) || null, nombre, txt(r.cama, 20) || null, txt(r.sector ?? r.servicio, 60) || null,
-          norm(r.pulsera ?? r.codigo).slice(0, 64) || null, bool(r.aislamiento), bool(r.oxigeno), ['silla', 'camilla'].includes(mov) ? mov : 'camilla', seg.ahora(),
-          txt(r.numeroAdmision ?? r.numero_admision, 20) || null, txt(r.habitacion, 20) || null, txt(r.piso, 10) || null);
-        n++;
+        const prev = existentes.get(dni);
+        let pulsera = norm(r.pulsera ?? r.codigo).slice(0, 64) || null;
+        if (pulsera && pulseraUsada.has(pulsera) && pulseraUsada.get(pulsera) !== dni) { duplicados++; pulsera = prev ? prev.pulsera : null; }
+        else if (pulsera) pulseraUsada.set(pulsera, dni);
+        if (activos.has(dni) && pulsera && String(pulsera).toUpperCase() !== String(activos.get(dni) || '').toUpperCase()) { pulsera = activos.get(dni); protegidos++; }
+        // Actualización parcial: un campo que llega vacío conserva el valor ya cargado, no lo borra.
+        const g = (nuevo, campo) => { const v = (typeof nuevo === 'string' ? txt(nuevo, 30) : nuevo) || null; return v != null && v !== '' ? v : (prev ? prev[campo] : null); };
+        ins.run(dni, g(r.historia ?? r.hc, 'historia'), nombre, g(r.cama, 'cama'), g(r.sector ?? r.servicio, 'sector'),
+          pulsera != null ? pulsera : (prev ? prev.pulsera : null), bool(r.aislamiento ?? prev?.aislamiento), bool(r.oxigeno ?? prev?.oxigeno),
+          ['silla', 'camilla'].includes(mov) ? mov : (prev ? prev.movilidad : 'camilla'), seg.ahora(),
+          g(r.numeroAdmision ?? r.numero_admision, 'numero_admision'), g(r.habitacion, 'habitacion'), g(r.piso, 'piso'));
+        importados++;
       }
     });
-    return n;
+    return { importados, protegidos, rechazados, duplicados };
   }
   const hospital = require('./hospital')(cfg, { db, seg, upsert: upsertPacientes, log: (m) => console.log(m) });
   hospital.iniciar();
@@ -146,9 +172,10 @@ module.exports = function rutas(app, { db, seg, ws, cfg, backups }) {
     auth('admin')(req, res, next);
   }, (req, res) => {
     const lista = Array.isArray(req.body) ? req.body : req.body?.pacientes || [];
-    const n = upsertPacientes(lista);
-    seg.audit('PACIENTES_IMPORTADOS', req.user.id, `${n} registros`, req.ip);
-    res.json({ importados: n });
+    const r = upsertPacientes(lista);
+    seg.audit('PACIENTES_IMPORTADOS', req.user.id,
+      `${r.importados} importados, ${r.rechazados} rechazados, ${r.protegidos} pulseras no modificadas por traslado activo, ${r.duplicados} pulseras duplicadas descartadas`, req.ip);
+    res.json(r);
   });
   app.get('/api/lugares', auth(), (req, res) => res.json(db.prepare('SELECT id,codigo,nombre,sector,activo,tipo_sitio_id FROM lugares WHERE activo=1 ORDER BY nombre').all()
     .map((l) => (req.user.rol === 'camillero' ? { id: l.id, nombre: l.nombre, sector: l.sector, tipo_sitio_id: l.tipo_sitio_id } : l)))); // el camillero no recibe los códigos QR

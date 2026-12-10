@@ -56,21 +56,21 @@ module.exports = function crearAdaptador(cfg, { db, seg, upsert, log = console.l
     } finally { clearTimeout(t); }
   }
 
-  /** Una sincronización. Nunca borra pacientes; no pisa la pulsera de un paciente con traslado activo (seguridad de identidad). */
+  /**
+   * Una sincronización. Nunca borra pacientes. La protección de identidad (no pisar la pulsera de un
+   * paciente con traslado activo, no dejar pulseras duplicadas) la aplica `upsert` -el mismo punto único
+   * que usan la importación CSV/JSON y las altas manuales-, no una copia local de la lógica.
+   */
   async function sincronizar(origen = 'programada') {
     if (!estado.habilitado) return { ok: false, motivo: estado.motivo };
     if (enCurso) return { ok: false, motivo: 'Ya hay una sincronización en curso' };
     enCurso = true; estado.ultimo_intento = new Date().toISOString();
     try {
       const crudos = await traer(), validos = crudos.map(normalizar).filter(Boolean);
-      const activos = new Map(db.prepare("SELECT p.dni, p.pulsera FROM pacientes p JOIN traslados t ON t.paciente_id=p.id WHERE t.estado IN ('EMITIDA','ACEPTADA','EN_TRASLADO','POSTERGADA')").all().map((x) => [x.dni, x.pulsera]));
-      let conflictos = 0;
-      for (const v of validos) {
-        if (activos.has(v.dni) && v.pulsera && String(v.pulsera).toUpperCase() !== String(activos.get(v.dni) || '').toUpperCase()) { v.pulsera = activos.get(v.dni); conflictos++; }
-      }
-      const n = upsert(validos);
-      Object.assign(estado, { ultimo_ok: new Date().toISOString(), ultimo_error: null, recibidos: crudos.length, importados: n, descartados: crudos.length - validos.length, fallos_seguidos: 0 });
-      seg.audit('INTEGRACION_SYNC', null, `${origen}: ${n} importados, ${estado.descartados} descartados${conflictos ? `, ${conflictos} pulseras no modificadas por traslado activo` : ''}`, null);
+      const r = upsert(validos);
+      Object.assign(estado, { ultimo_ok: new Date().toISOString(), ultimo_error: null, recibidos: crudos.length, importados: r.importados, descartados: crudos.length - validos.length + r.rechazados, fallos_seguidos: 0 });
+      seg.audit('INTEGRACION_SYNC', null,
+        `${origen}: ${r.importados} importados, ${estado.descartados} descartados${r.protegidos ? `, ${r.protegidos} pulseras no modificadas por traslado activo` : ''}${r.duplicados ? `, ${r.duplicados} pulseras duplicadas descartadas` : ''}`, null);
       return { ok: true, ...estado };
     } catch (e) {
       estado.ultimo_error = e.name === 'AbortError' ? 'Tiempo de espera agotado' : e.message; estado.fallos_seguidos++;

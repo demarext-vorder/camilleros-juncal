@@ -7,4 +7,11 @@
 - **Fase 8:** push FCM preparado (desactivado), reconexión con backoff, cola offline solo de mensajes.
 - **Fase 9:** adaptador hospitalario deshabilitado por defecto + simulador.
 - **Fase 10:** pruebas integrales (51), e2e de interfaz, documentación completa. Corrección: reasignar "sin asignar" a algo ya sin asignar ya no da error 409.
-- La v1 permanece en `main`, sin cambios.
+- **Fase 10.1 (2.1 Alpha):**
+  - Firma de APK permanente para desarrollo (`DEV_KEYSTORE_*`), independiente de la de producción; ya no se publica como actualizable un APK firmado con clave temporal (antes lo rechazaba Android en cada compilación). Canal de publicación separado: `v2-N` (desarrollo) y `v2-prod-N` (candidata, solo si `main` tiene firma de producción cargada). Checksum SHA-256 en cada release. Ver `docs/FIRMA.md`.
+  - El actualizador de la app no interrumpe un traslado activo.
+  - El cierre de sesión ya no libera un paciente ya retirado (EN_TRASLADO): se exige terminar el traslado o que el conmutador transfiera la responsabilidad (nuevo endpoint `transferir-responsabilidad`, autorizado y auditado, que conserva el circuito ya avanzado).
+  - El conmutador ve ahora cuándo un camillero de turno perdió la conexión.
+  - Importación de pacientes centralizada en un único punto (`upsertPacientes`): la misma protección de identidad (no pisar la pulsera de un paciente con traslado activo, descartar pulseras duplicadas del mismo lote, no borrar datos por una actualización parcial) corre ahora para el adaptador hospitalario, la importación CSV/JSON y la integración con Ingresos por igual.
+  - Limpieza: se quitaron del repositorio dos archivos `.bak` de prueba generados por error al respaldar una base en memoria (estaban vacíos); corregido el respaldo para que una base en memoria no vuelva a crear archivos sueltos; `.gitignore` ampliado para excluir bases de datos, respaldos y credenciales.
+- La v1 permanece en `main`, sin cambios; la fusión de `feature/camilleros-v2` a `main` no pudo completarse en esta sesión por un permiso del entorno (ver informe).

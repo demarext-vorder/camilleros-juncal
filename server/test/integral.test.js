@@ -7,6 +7,36 @@ const { lanzar } = require('./helpers');
 const PULSERA = '3122244401';
 const post = (s, tok, id, ruta, cuerpo) => s.api(`/traslados/${id}/${ruta}`, { metodo: 'POST', token: tok, cuerpo });
 
+test('importación centralizada de pacientes: protege pulseras activas, descarta duplicadas y no borra datos por una actualización parcial', async (t) => {
+  const s = await lanzar({ MODO: 'demo' }); t.after(s.parar);
+  const admin = await s.login('admin', '1234'), cm = await s.login('conmutador', '1234'), c1 = await s.login('carlos', '1111');
+  await s.api('/turno', { metodo: 'POST', token: c1, cuerpo: { en_turno: true } });
+  const pac = (await s.api('/pacientes?q=Sosa', { token: cm })).body[0];
+  const tr = (await s.api('/traslados', { metodo: 'POST', token: cm, cuerpo: { paciente_id: pac.id, destino_id: (await s.api('/lugares', { token: cm })).body[0].id } })).body;
+  await post(s, c1, tr.id, 'aceptar'); // el paciente queda con traslado activo (ACEPTADA)
+
+  // Importación CSV/JSON genérica (misma vía que usaría Ingresos): intenta pisar la pulsera de un paciente activo.
+  const r1 = (await s.api('/pacientes/import', { metodo: 'POST', token: admin, cuerpo: [
+    { dni: pac.dni, nombre: pac.nombre, pulsera: 'INTENTO-PISAR', cama: 'NUEVA-CAMA' },
+    { dni: '99988877', nombre: 'Paciente Nuevo', pulsera: 'DUP-001' },
+    { dni: '99988878', nombre: 'Paciente Nuevo Dos', pulsera: 'DUP-001' }, // misma pulsera que el anterior: ambiguo
+  ] })).body;
+  assert.equal(r1.protegidos, 1, 'no pisa la pulsera de un paciente con traslado activo');
+  assert.equal(r1.duplicados, 1, 'descarta la pulsera repetida dentro del mismo lote');
+  const actualizado = (await s.api('/pacientes?q=' + pac.dni, { token: cm })).body[0];
+  assert.equal(actualizado.pulsera !== 'INTENTO-PISAR', true, 'la pulsera real no cambió');
+  assert.equal(actualizado.cama, 'NUEVA-CAMA', 'los demás campos sí se actualizan normalmente');
+
+  // Actualización parcial: un campo vacío no debe borrar lo ya cargado.
+  await s.api('/pacientes/import', { metodo: 'POST', token: admin, cuerpo: [{ dni: pac.dni, nombre: pac.nombre, cama: '' }] });
+  const tras = (await s.api('/pacientes?q=' + pac.dni, { token: cm })).body[0];
+  assert.equal(tras.cama, 'NUEVA-CAMA', 'un campo vacío en la actualización no borra el valor existente');
+
+  // Registros inválidos (sin DNI o sin nombre) se cuentan como rechazados, no rompen el lote.
+  const r2 = (await s.api('/pacientes/import', { metodo: 'POST', token: admin, cuerpo: [{ dni: '', nombre: 'Sin DNI' }, { dni: '12345678', nombre: '' }] })).body;
+  assert.equal(r2.rechazados, 2);
+});
+
 test('logout con paciente ya retirado se bloquea; con paciente a cargo sin retirar se devuelve el traslado', async (t) => {
   const s = await lanzar({ MODO: 'demo' }); t.after(s.parar);
   const cm = await s.login('conmutador', '1234'), c1 = await s.login('carlos', '1111'), c2 = await s.login('lucia', '1111');
