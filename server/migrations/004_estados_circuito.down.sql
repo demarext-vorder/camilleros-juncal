@@ -1,0 +1,12 @@
+DROP TABLE IF EXISTS traslado_pasos;
+DROP INDEX IF EXISTS ix_tr_fase;
+DROP TABLE IF EXISTS tipos_traslado;
+ALTER TABLE traslado_pausas DROP COLUMN tipo;
+ALTER TABLE traslados DROP COLUMN postergado_motivo;
+ALTER TABLE traslados DROP COLUMN llegada_en;
+ALTER TABLE traslados DROP COLUMN paciente_verificado_en;
+ALTER TABLE traslados DROP COLUMN asignado_a;
+ALTER TABLE traslados DROP COLUMN tipo_traslado_id;
+ALTER TABLE traslados DROP COLUMN fase_previa;
+ALTER TABLE traslados DROP COLUMN fase_desde;
+ALTER TABLE traslados DROP COLUMN fase;

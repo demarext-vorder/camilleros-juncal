@@ -91,7 +91,7 @@ const cerrarModal = () => { $('#modal-root').innerHTML = ''; };
 document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('[data-cerrar]')) cerrarModal(); }); // sin handlers inline (CSP)
 const hace = (iso) => { const m = Math.max(0, Math.round((Date.now() - new Date(iso)) / 60000)); return m < 1 ? 'recién' : m < 60 ? `hace ${m} min` : `hace ${Math.floor(m / 60)} h ${m % 60} min`; };
 const hora = (iso) => (iso ? new Date(iso).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false }) : '—');
-const ESTADO = { EMITIDA: 'Pendiente', ACEPTADA: 'Aceptado', EN_TRASLADO: 'En traslado', COMPLETADA: 'Finalizado', CANCELADA: 'Cancelado' };
+const ESTADO = { EMITIDA: 'Pendiente', ACEPTADA: 'Aceptado', EN_TRASLADO: 'En traslado', COMPLETADA: 'Finalizado', CANCELADA: 'Cancelado', POSTERGADA: 'Postergado' };
 const esDespacho = () => S.user && (S.user.rol === 'conmutador' || S.user.rol === 'admin');
 
 /* ---------- Nativo: notificaciones, servicio en segundo plano, escáner ---------- */
@@ -202,6 +202,7 @@ async function cargar() {
     if (S.user.rol === 'camillero') S.hist = await api('/traslados?historial=1');
     else { S.equipo = await api('/equipo'); S.stats = await api('/estadisticas'); }
     if (!S.lugares.length) S.lugares = await api('/lugares');
+    if (!S.catalogos && !S.demo) { try { S.catalogos = await api('/catalogos'); } catch (e) { /* servidor sin catálogos */ } }
     S.conectado = true;
   } catch (e) { if (S.token) S.conectado = false; }
   render(true);
@@ -434,6 +435,7 @@ function vistaCamillero(app) {
 function vistaMiTraslado(t) {
   if (S.finalizado) { const f = S.finalizado; return `<div class="card done-card"><div class="ck">${ICON('check')}</div><h2 style="margin:0">Traslado finalizado</h2><p class="meta">${esc(f.paciente)} entregado en <b>${esc(f.destino)}</b></p><p class="meta">Responsable: <b>${esc(f.camillero || S.user.nombre)}</b> · Duración: ${Math.max(1, Math.round((new Date(f.completado_en) - new Date(f.aceptado_en)) / 60000))} min</p><button class="btn" id="fin-ok">Listo</button></div>`; }
   if (!t) return `<div class="empty">${bigIco('check')}<b>No tenés un traslado en curso</b><div>Aceptá uno desde “Pendientes”.</div></div>`;
+  if (t.fase) { const v = vistaCircuito(t); if (v) return v; }
   const paso = t.estado === 'ACEPTADA' ? 1 : 2;
   const steps = `<div class="steps"><div class="done"><i></i>Aceptado</div><div class="${paso === 1 ? 'cur' : 'done'}"><i></i>Paciente</div><div class="${paso === 2 ? 'cur' : ''}"><i></i>Destino</div></div>`;
   const err = S.scanErr ? `<div class="err">${esc(S.scanErr)}</div>` : '';
@@ -447,6 +449,39 @@ function vistaMiTraslado(t) {
     <div class="card"><label style="margin-top:0">Nota o aviso del paciente (opcional)</label>
     <div class="chips">${['Tranquilo', 'Con dolor', 'Con suero', 'Mareado', 'Familiar acompaña'].map((c) => `<button class="chip" data-nota="${c}">${c}</button>`).join('')}</div>
     <textarea id="nota" rows="2" placeholder="Ej.: llegó con suero colocado…">${esc(S.nota)}</textarea></div>`;
+}
+
+/* ---- Fase 4: circuito configurable (solo si el servidor envía `fase`; la demo conserva el flujo anterior) ---- */
+const PASO_TXT = { medio: ['Verificar el medio de transporte', 'ESCANEAR MEDIO DE TRANSPORTE', 'Código del medio de transporte'], origen: ['Ir al origen', 'ESCANEAR QR DEL ORIGEN', 'Código del origen (ej. LUG-UTI1)'] };
+function pedirMotivo(titulo, ayuda) {
+  return new Promise((res) => { modal(`<h3>${titulo}</h3><p class="hint">${ayuda}</p><textarea id="pm" rows="3" maxlength="200"></textarea><div style="height:12px"></div><button class="btn" id="pm-ok">Continuar</button>`);
+    $('#pm-ok').onclick = () => { const v = $('#pm').value.trim(); cerrarModal(); res(v || null); }; });
+}
+function barraPausa(t) {
+  const p = t.pausa_activa; if (!p) return '';
+  return `<div class="card" style="border-left:4px solid var(--warn,#D97706)"><b>${t.fase === 'DEMORADO' ? 'Demora informada' : 'Traslado pausado'}</b><div class="meta">${esc(p.motivo)} · desde ${hora(p.inicio)}</div><div style="height:8px"></div><button class="btn big" id="reanudar">REANUDAR</button></div>`;
+}
+function vistaCircuito(t) {
+  const err = S.scanErr ? `<div class="err">${esc(S.scanErr)}</div>` : '';
+  const pausar = `<button class="link" id="pausar">Pausar o informar demora</button>`;
+  if (['PAUSADO', 'DEMORADO'].includes(t.fase)) return `${barraPausa(t)}${cardTraslado(t, { compact: true })}`;
+  if (['EN_DESTINO', 'ESPERANDO_RECEPCION'].includes(t.fase)) return `<div class="ok">✔ Llegaste a ${esc(t.destino)}</div>${err}
+    <div class="card"><label style="margin-top:0">¿Quién recibe al paciente?</label><input id="receptor" maxlength="80" placeholder="Nombre y función"><label>Nota (opcional)</label><textarea id="rnota" rows="2"></textarea></div>
+    <button class="btn big green" id="recepcion">REGISTRAR RECEPCIÓN</button>${t.fase === 'EN_DESTINO' ? '<div class="row" style="justify-content:center"><button class="link" id="esperar-rec">Todavía no hay quién reciba</button></div>' : ''}`;
+  if (t.estado === 'ACEPTADA' && t.proximo_paso) {
+    const k = t.proximo_paso, lista = `<div class="chips">${(t.pasos || []).map((p) => `<span class="chip ${p.hecho ? 'on' : ''}">${p.hecho ? '✔ ' : ''}${esc(p.etiqueta)}</span>`).join('')}</div>`;
+    if (k === 'medio' || k === 'origen') return `${lista}<div class="big-instr"><small>${PASO_TXT[k][0]}</small><b>${esc(k === 'origen' ? (t.origen || '—') : (t.medio_transporte || '—'))}</b></div>${cardTraslado(t, { compact: true })}${err}
+      <button class="btn big green" id="scan-paso" data-paso="${k}">${ICON('camera')} ${PASO_TXT[k][1]}</button>
+      <div class="row" style="justify-content:center;margin:2px 0 10px">${pausar}<button class="link" id="liberar" style="color:#9b1c1c">Devolver traslado</button></div>`;
+    if (k === 'accesorios') return `${lista}<div class="ok">✔ Paciente verificado: ${esc(t.paciente)}</div><div class="big-instr"><small>Verificá los accesorios antes de salir</small></div>${err}
+      ${(t.accesorios || []).map((a) => `<div class="card row"><b style="flex:1">${esc(a.nombre)}</b>${a.verificado ? '<span class="ok">✔</span>' : `<button class="btn" data-acc="${a.id}" data-req="${a.requiere_verificacion ? 1 : 0}">${a.requiere_verificacion ? 'Escanear' : 'Confirmar'}</button>`}</div>`).join('')}
+      <div class="row" style="justify-content:center">${pausar}</div>`;
+    if (k === 'paciente') return `${lista}<div class="big-instr"><small>Buscar al paciente</small><b>${esc(t.origen || '—')}</b></div>${cardTraslado(t, { compact: true })}${err}
+      <button class="btn big green" id="scan-pac">${ICON('camera')} ESCANEAR PULSERA</button>
+      <div class="row" style="justify-content:center;margin:2px 0 10px"><button class="link" id="man-pac">Ingresar código a mano</button>${pausar}<button class="link" id="liberar" style="color:#9b1c1c">Devolver traslado</button></div>`;
+  }
+  if (t.fase === 'PACIENTE_VERIFICADO' && t.proximo_paso === 'accesorios') return null;
+  return null;
 }
 function bindMio(t) {
   const fin = $('#fin-ok'); if (fin) fin.onclick = () => { S.finalizado = null; S.tab = 'pend'; render(); };
@@ -465,8 +500,27 @@ function bindMio(t) {
     }
     catch (e) { S.scanErr = e.message; navigator.vibrate && navigator.vibrate([300, 100, 300]); beep(); render(); }
   };
-  const a = $('#scan-pac'); if (a) a.onclick = async () => retirar(await escanear('Escaneá la pulsera del paciente', S.demo ? Demo.pacienteCodigo(t.paciente_id) : null));
-  const b = $('#man-pac'); if (b) b.onclick = async () => retirar(await codigoManual('Código de la pulsera'), true);
+  const verificarPaso = async (paso, codigo, manual = false) => {
+    if (!codigo) return; S.scanErr = ''; let motivo_manual;
+    if (manual) { motivo_manual = await pedirMotivo('Ingreso manual', 'Es excepcional: indicá por qué no se pudo escanear (ej. la cámara no lee la pulsera). Queda registrado.'); if (!motivo_manual) return; }
+    try { await api(`/traslados/${t.id}/verificar`, 'POST', { paso, codigo, manual, motivo_manual }); navigator.vibrate && navigator.vibrate(150); await cargar(); }
+    catch (e) { S.scanErr = e.message; navigator.vibrate && navigator.vibrate([300, 100, 300]); beep(); render(); }
+  };
+  if (t.fase) { const o = (r, f) => { const x = $(r); if (x) x.onclick = f; };
+    o('#scan-paso', async (ev) => { const k = ev.currentTarget.dataset.paso; verificarPaso(k, await escanear(PASO_TXT[k][1].toLowerCase(), null)); });
+    o('#reanudar', () => accion(`/traslados/${t.id}/reanudar`));
+    o('#esperar-rec', () => accion(`/traslados/${t.id}/esperar-recepcion`));
+    o('#recepcion', () => accion(`/traslados/${t.id}/recepcion`, { receptor: $('#receptor').value, nota: $('#rnota').value }));
+    o('#pausar', () => { const mot = (S.catalogos && S.catalogos.motivos_pausa) || [];
+      modal(`<h3>Pausa o demora</h3><label>Motivo</label><select id="pz-m">${mot.map((m) => `<option value="${esc(m.codigo)}">${esc(m.nombre)}</option>`).join('')}</select><label>Detalle (obligatorio si es "Otro")</label><textarea id="pz-o" rows="2" maxlength="300"></textarea><div style="height:10px"></div><button class="btn" id="pz-ok">Pausar</button><div style="height:8px"></div><button class="btn" id="pz-d">Solo informar demora</button>`);
+      const env = (tipo) => { const b = { motivo: $('#pz-m').value, observacion: $('#pz-o').value, tipo }; cerrarModal(); accion(`/traslados/${t.id}/pausar`, b); };
+      $('#pz-ok').onclick = () => env('PAUSA'); $('#pz-d').onclick = () => env('DEMORA'); });
+    document.querySelectorAll('[data-acc]').forEach((b) => (b.onclick = async () => {
+      const codigo = b.dataset.req === '1' ? await escanear('Escaneá el código del accesorio', null) : 'OK'; if (!codigo) return;
+      accion(`/traslados/${t.id}/accesorios/${b.dataset.acc}/verificar`, { codigo }); }));
+  }
+  const a = $('#scan-pac'); if (a) a.onclick = async () => (t.fase ? verificarPaso('paciente', await escanear('Escaneá la pulsera del paciente', null)) : retirar(await escanear('Escaneá la pulsera del paciente', S.demo ? Demo.pacienteCodigo(t.paciente_id) : null)));
+  const b = $('#man-pac'); if (b) b.onclick = async () => { const c = await codigoManual('Código de la pulsera'); return t.fase ? verificarPaso('paciente', c, true) : retirar(c, true); };
   const c = $('#scan-dest'); if (c) c.onclick = async () => { S.nota = $('#nota').value; completar(await escanear('Escaneá el QR del destino', S.demo ? t.destino_codigo : null)); };
   const d = $('#man-dest'); if (d) d.onclick = async () => { S.nota = $('#nota').value; completar(await codigoManual('Código del destino (ej. LUG-RX01)')); };
   const rc = $('#res-canc'); if (rc) rc.onclick = () => modal(`<h3>Confirmar entrega</h3><p class="hint">Indicá dónde y a quién quedó entregado el paciente.</p><textarea id="rcn" rows="3" placeholder="Ej.: Entregado en 304-A a enfermería (Laura)"></textarea><div style="height:12px"></div><button class="btn red" id="rc-ok">Confirmar</button><button class="link" style="width:100%" data-cerrar>Volver</button>`, () => {

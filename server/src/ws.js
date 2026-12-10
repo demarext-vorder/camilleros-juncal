@@ -58,7 +58,7 @@ module.exports = function crear(server, db, seg, origenPermitido) {
       } else if (traslado.camillero_id === u.id) {
         payload = { tipo, traslado: V.paraCamillero(traslado), ...extra };
       } else if (tipo === 'nueva') {
-        if (u.en_turno && traslado.estado === 'EMITIDA') payload = { tipo, traslado: V.paraCamillero(traslado), ...extra };
+        if (u.en_turno && ['PENDIENTE', 'ASIGNADO'].includes(traslado.fase) && (!traslado.asignado_a || traslado.asignado_a === u.id)) payload = { tipo, traslado: V.paraCamillero(traslado), ...extra };
       } else if (u.en_turno) {
         payload = { tipo, traslado: V.minimo(traslado), ...(extra.cancelada ? { cancelada: true } : {}) };
       }
