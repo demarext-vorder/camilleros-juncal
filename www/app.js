@@ -759,12 +759,20 @@ function vistaEquipo() {
 
 /* ----- Admin ----- */
 function vistaAdmin() {
-  const sub = [['usuarios', 'Usuarios'], ['lugares', 'Destinos y QR'], ['pacientes', 'Pacientes']];
+  const sub = [['usuarios', 'Usuarios'], ['lugares', 'Destinos y QR'], ['pacientes', 'Pacientes']].concat(S.demo ? [] : [['integ', 'Integración']]);
   return `<div class="seg" style="margin-bottom:12px">${sub.map(([k, n]) => `<button data-ad="${k}" class="${S.admin === k ? 'on' : ''}">${n}</button>`).join('')}</div><div id="adm">Cargando…</div>`;
 }
 async function bindAdmin() {
   document.querySelectorAll('[data-ad]').forEach((b) => (b.onclick = () => { S.admin = b.dataset.ad; render(); }));
   const box = $('#adm');
+  if (S.admin === 'integ') {
+    const e = await api('/integracion/estado').catch(() => null);
+    const f = (x) => (x ? new Date(x).toLocaleString('es-AR') : '—');
+    box.innerHTML = e ? `<div class="card"><b>Integración hospitalaria</b><div class="hint">Modo: <b>${esc(e.modo.toUpperCase())}</b> · ${e.habilitado ? '<b style="color:var(--green)">habilitada</b>' : '<b>deshabilitada</b>'}</div>
+      ${e.habilitado ? `<div class="meta">Origen: ${esc(e.url)}</div><div class="meta">Último intento: ${f(e.ultimo_intento)} · último correcto: ${f(e.ultimo_ok)}</div><div class="meta">Importados ${e.importados} · descartados ${e.descartados}</div>${e.ultimo_error ? `<div class="err">${esc(e.ultimo_error)}</div>` : ''}<div style="height:10px"></div><button class="btn" id="sync">Sincronizar ahora</button>` : `<div class="meta">${esc(e.motivo)}</div>`}</div>` : '<div class="err">No se pudo leer el estado</div>';
+    const b = $('#sync'); if (b) b.onclick = async () => { try { await api('/integracion/sincronizar', 'POST'); toast('Sincronizado ✔'); } catch (x) { toast(x.message, 6000); } render(); };
+    return;
+  }
   if (S.admin === 'usuarios') {
     const us = await api('/usuarios');
     box.innerHTML = `<div class="card"><table><tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th></th></tr>${us.map((u) => `<tr><td>${esc(u.nombre)}</td><td>${esc(u.usuario)}</td><td>${u.rol}</td><td style="text-align:right"><button class="chip" data-pin="${u.id}">PIN</button> <button class="chip" data-act="${u.id}|${u.activo ? 0 : 1}">${u.activo ? 'Desactivar' : 'Activar'}</button></td></tr>`).join('')}</table></div>

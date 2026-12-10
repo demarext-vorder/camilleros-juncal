@@ -114,15 +114,13 @@ module.exports = function rutas(app, { db, seg, ws, cfg, backups }) {
     });
     return n;
   }
-  async function syncIngresos() {
-    if (!cfg.INGRESOS_URL || cfg.MODO === 'demo') return;
-    try {
-      const r = await fetch(cfg.INGRESOS_URL, { headers: cfg.INGRESOS_TOKEN ? { Authorization: `Bearer ${cfg.INGRESOS_TOKEN}` } : {} });
-      const j = await r.json();
-      console.log(`[ingresos] ${upsertPacientes(Array.isArray(j) ? j : j.pacientes || [])} pacientes sincronizados`);
-    } catch (e) { console.error('[ingresos] error:', e.message); }
-  }
-  if (cfg.INGRESOS_URL) { syncIngresos(); setInterval(syncIngresos, cfg.INGRESOS_SYNC_MIN * 60000).unref(); }
+  const hospital = require('./hospital')(cfg, { db, seg, upsert: upsertPacientes, log: (m) => console.log(m) });
+  hospital.iniciar();
+  app.get('/api/integracion/estado', auth('admin'), (req, res) => res.json(hospital.estado()));
+  app.post('/api/integracion/sincronizar', auth('admin'), async (req, res) => {
+    const r = await hospital.sincronizar('manual'); seg.audit('INTEGRACION_SYNC_MANUAL', req.user.id, r.ok ? 'ok' : r.motivo, req.ip);
+    res.status(r.ok ? 200 : 409).json(r.ok ? hospital.estado() : { error: r.motivo });
+  });
 
   app.get('/api/pacientes', auth('conmutador', 'admin'), (req, res) => {
     const q = `%${txt(req.query.q, 40).replace(/[%_]/g, '')}%`;
