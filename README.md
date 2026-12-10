@@ -71,3 +71,8 @@ La pulsera se reconoce si el código leído coincide con `pulsera`, `dni` o `his
 ## Actualización automática de la app
 Cada push a `main` compila y publica un release. Las apps abiertas consultan el último release de GitHub (el repositorio debe ser **público**) y muestran una ventana flotante **“Nueva versión disponible”**; *Actualizar ahora* descarga el APK dentro de la app y abre el instalador de Android. No usa el servidor de traslados.
 - **Firma:** el APK se firma con una clave guardada en secretos de GitHub (`KEYSTORE_B64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`); no hay claves dentro del repositorio. Sin secretos, la compilación usa una clave temporal (APK de prueba, no actualizable).
+
+
+## Versión 2.0 (rama `feature/camilleros-v2`)
+Documentación: [API](docs/API.md) · [Instalación y restauración](docs/INSTALACION.md) · [Manual camillero](docs/MANUAL-CAMILLERO.md) · [Manual conmutador](docs/MANUAL-CONMUTADOR.md) · [Máquina de estados](docs/MAQUINA-ESTADOS.md) · [Modelo de datos](docs/MODELO-DATOS.md) · [Seguridad](docs/INFORME-SEGURIDAD.md) · [Pruebas](docs/INFORME-PRUEBAS.md) · [Push](docs/PUSH-FCM.md) · [Integración hospitalaria](docs/INTEGRACION-HOSPITALARIA.md) · [Changelog](docs/CHANGELOG.md).
+La v2 no está fusionada en `main`.

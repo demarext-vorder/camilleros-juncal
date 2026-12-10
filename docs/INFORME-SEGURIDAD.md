@@ -32,3 +32,8 @@ Bloqueo de cuenta persistente (5 fallos → 1 min, 10 → 15 min) con respuesta 
 ## Configuración del servidor (variables de entorno)
 `NODE_ENV=production`, `MODO=propio|integracion|demo`, `PORT`, `DB_FILE`, `DATA_DIR`, `BACKUP_DIR`, `BACKUP_KEEP`, `ADMIN_PIN` (solo primer arranque), `CORS_ORIGINS`, `TRUST_PROXY` (ej. `1` detrás de un proxy HTTPS), `SESION_IDLE_MIN`, `SESION_MAX_H`, `INGRESOS_URL/TOKEN/API_KEY`.
 Restaurar un backup (servidor detenido): `node server/src/restaurar.js <archivo.db>`. Volver a la v1: `git checkout v1-backup-main`.
+
+
+## Actualización (Fase 10, 2026-12-09)
+Controles implementados y probados en servidor: sesiones con hash y revocación, ticket WS de un solo uso, filtrado por rol/turno/asignación, verificación exacta de pulsera y destino, ingreso manual con motivo (sin saltear identidad), cadena de hashes de auditoría, límites de intentos y de mensajes, CORS por lista, CSP, neutralización de fórmulas en CSV, push sin datos personales, adaptador hospitalario apagado por defecto.
+Pendiente / no verificado: pruebas en dispositivo (almacenamiento seguro, pantalla bloqueada), TLS real, revisión legal de protección de datos de salud (Argentina) antes de uso institucional, pentest externo, rotación de PIN iniciales y de claves de firma.
