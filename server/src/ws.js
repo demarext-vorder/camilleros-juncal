@@ -85,5 +85,6 @@ module.exports = function crear(server, db, seg, origenPermitido) {
       if (ids.includes(u.id) || (rol && u.rol === rol) || (rol === 'conmutador' && u.rol === 'admin')) c.ws.send(JSON.stringify(payload));
     }
   }
-  return { emitir, enviarA, emitirTicket, cerrarSesion, cerrarUsuario, wss, total: () => clientes.size };
+  function conectado(userId) { for (const c of clientes) if (c.auth && c.userId === userId) return true; return false; }
+  return { emitir, enviarA, emitirTicket, cerrarSesion, cerrarUsuario, conectado, wss, total: () => clientes.size };
 };

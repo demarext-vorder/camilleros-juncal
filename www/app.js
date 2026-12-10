@@ -753,8 +753,13 @@ function bindCurso() {
   }));
 }
 function vistaEquipo() {
-  return `${tiles()}<div class="card"><b>Camilleros</b>${S.equipo.map((e) => `<div class="team"><div class="av">${esc(e.nombre.split(' ').map((x) => x[0]).slice(0, 2).join(''))}</div><div style="flex:1"><b>${esc(e.nombre)}</b></div>
-    <span class="meta"><i class="dot" style="background:${!e.en_turno ? '#aab6bf' : e.ocupado ? 'var(--amber)' : 'var(--green)'}"></i>${!e.en_turno ? 'Fuera de turno' : e.ocupado ? 'En traslado' : 'Disponible'}</span></div>`).join('') || '<div class="meta">Sin camilleros cargados.</div>'}</div>`;
+  return `${tiles()}<div class="card"><b>Camilleros</b>${S.equipo.map((e) => {
+    const incidencia = e.en_turno && !e.conectado; // de turno pero sin conexión: posible incidencia
+    const color = !e.en_turno ? '#aab6bf' : incidencia ? 'var(--red)' : e.ocupado ? 'var(--amber)' : 'var(--green)';
+    const txt = !e.en_turno ? 'Fuera de turno' : incidencia ? '⚠ Sin conexión' : e.ocupado ? 'En traslado' : 'Disponible';
+    return `<div class="team"><div class="av">${esc(e.nombre.split(' ').map((x) => x[0]).slice(0, 2).join(''))}</div><div style="flex:1"><b>${esc(e.nombre)}</b></div>
+    <span class="meta"><i class="dot" style="background:${color}"></i>${txt}</span></div>`;
+  }).join('') || '<div class="meta">Sin camilleros cargados.</div>'}</div>`;
 }
 
 /* ----- Admin ----- */

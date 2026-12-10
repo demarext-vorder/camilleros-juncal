@@ -7,6 +7,39 @@ const { lanzar } = require('./helpers');
 const PULSERA = '3122244401';
 const post = (s, tok, id, ruta, cuerpo) => s.api(`/traslados/${id}/${ruta}`, { metodo: 'POST', token: tok, cuerpo });
 
+test('logout con paciente ya retirado se bloquea; con paciente a cargo sin retirar se devuelve el traslado', async (t) => {
+  const s = await lanzar({ MODO: 'demo' }); t.after(s.parar);
+  const cm = await s.login('conmutador', '1234'), c1 = await s.login('carlos', '1111'), c2 = await s.login('lucia', '1111');
+  await s.api('/turno', { metodo: 'POST', token: c1, cuerpo: { en_turno: true } });
+  await s.api('/turno', { metodo: 'POST', token: c2, cuerpo: { en_turno: true } });
+  const pac = (await s.api('/pacientes?q=Sosa', { token: cm })).body[0], dest = (await s.api('/lugares', { token: cm })).body.find((l) => l.nombre === 'Tomografía');
+  const tr = (await s.api('/traslados', { metodo: 'POST', token: cm, cuerpo: { paciente_id: pac.id, destino_id: dest.id } })).body;
+  await post(s, c1, tr.id, 'aceptar'); // aceptado, paciente aún no retirado
+  const r1 = await s.api('/logout', { metodo: 'POST', token: c1 });
+  assert.equal(r1.status, 200, 'sin paciente retirado, el logout se permite');
+  const t1 = (await s.api('/traslados', { token: cm })).body.find((x) => x.id === tr.id);
+  assert.equal(t1.fase, 'PENDIENTE', 'lo aceptado sin retirar vuelve a pendientes al cerrar sesión');
+  assert.equal(t1.camillero_id, null);
+
+  const c1b = await s.login('carlos', '1111'); await s.api('/turno', { metodo: 'POST', token: c1b, cuerpo: { en_turno: true } });
+  await post(s, c1b, tr.id, 'aceptar'); await post(s, c1b, tr.id, 'verificar', { paso: 'paciente', codigo: PULSERA }); // ya retirado
+  const r2 = await s.api('/logout', { metodo: 'POST', token: c1b });
+  assert.equal(r2.status, 409, 'con el paciente ya retirado, el logout se bloquea');
+  assert.equal(r2.body.codigo, 'PACIENTE_A_CARGO');
+  assert.equal((await s.api('/me', { token: c1b })).status, 200, 'la sesión sigue activa: no se cerró a la fuerza');
+
+  const r3 = await s.api(`/traslados/${tr.id}/transferir-responsabilidad`, { metodo: 'POST', token: cm, cuerpo: { camillero_id: 0, motivo: 'x' } });
+  assert.equal(r3.status, 400, 'rechaza un camillero inválido');
+  const camLucia = (await s.api('/equipo', { token: cm })).body.find((x) => x.nombre.startsWith('Lucía'));
+  const r4 = await s.api(`/traslados/${tr.id}/transferir-responsabilidad`, { metodo: 'POST', token: cm, cuerpo: { camillero_id: camLucia.id, motivo: 'malestar súbito del camillero' } });
+  assert.equal(r4.status, 200, 'el conmutador transfiere la responsabilidad, autorizada y con motivo');
+  assert.equal(r4.body.camillero_id, camLucia.id);
+  assert.equal(r4.body.fase, 'EN_TRASLADO', 'conserva el circuito ya avanzado: no reinicia los pasos ni retrocede de fase');
+  const r5 = await s.api('/logout', { metodo: 'POST', token: c1b });
+  assert.equal(r5.status, 200, 'al anterior camillero ya no le queda paciente a cargo: ahora sí puede cerrar sesión');
+});
+
+
 test('inicio/cierre de sesión y turno: el logout revoca, el turno se activa y se baja', async (t) => {
   const s = await lanzar({ MODO: 'demo' }); t.after(s.parar);
   const tok = await s.login('carlos', '1111');

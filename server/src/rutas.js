@@ -51,10 +51,19 @@ module.exports = function rutas(app, { db, seg, ws, cfg, backups }) {
   app.get('/api/me', auth(), (req, res) => res.json(pub(req.user)));
   app.post('/api/ws-ticket', auth(), (req, res) => res.json({ ticket: ws.emitirTicket(req.user, req.sesion), segundos: cfg.TICKET_SEG }));
   app.post('/api/logout', auth(), (req, res) => {
+    // Con un paciente ya retirado (EN_TRASLADO) no se cierra sesión sin resolver: la pérdida de conexión
+    // tampoco debe liberar al camillero. Hay que terminar el traslado o que el conmutador reasigne
+    // la responsabilidad (acción auditada) antes de poder salir.
+    if (req.user.rol === 'camillero' && db.prepare("SELECT 1 FROM traslados WHERE camillero_id=? AND estado='EN_TRASLADO'").get(req.user.id))
+      return err(res, 409, 'Tenés un paciente a cargo: terminá el traslado o pedile al conmutador que reasigne la responsabilidad antes de cerrar sesión.', { codigo: 'PACIENTE_A_CARGO' });
     if (req.body?.token_push) db.prepare('DELETE FROM dispositivos WHERE token=? AND usuario_id=?').run(String(req.body.token_push), req.user.id);
+    // Lo aceptado sin retirar se devuelve a pendientes, igual que al apagar el turno (queda auditado).
+    for (const t of db.prepare("SELECT * FROM traslados WHERE camillero_id=? AND estado='ACEPTADA'").all(req.user.id)) {
+      tx(() => { E.mover(db, t, 'PENDIENTE', seg.ahora(), { camillero_id: null, aceptado_en: null, asignado_a: null }); db.prepare('DELETE FROM traslado_pasos WHERE traslado_id=?').run(t.id); });
+      seg.evento(t.id, req.user.nombre, 'DEVUELTA', 'cerró sesión'); ws.emitir('nueva', getTraslado(t.id), { devuelta: true });
+    }
     seg.revocar(req.sesion.id, 'logout');
-    if (!db.prepare("SELECT 1 FROM traslados WHERE camillero_id=? AND estado='EN_TRASLADO'").get(req.user.id)) // con un paciente a cargo sigue de turno
-      db.prepare('UPDATE usuarios SET en_turno=0 WHERE id=?').run(req.user.id);
+    db.prepare('UPDATE usuarios SET en_turno=0 WHERE id=?').run(req.user.id);
     seg.audit('LOGOUT', req.user.id, null, req.ip);
     ws.cerrarSesion(req.sesion.id, 4001, 'logout');
     ws.emitir('equipo', null); res.json({ ok: true });
@@ -89,7 +98,7 @@ module.exports = function rutas(app, { db, seg, ws, cfg, backups }) {
     const rows = db.prepare(`SELECT u.id,u.nombre,u.en_turno,
       (SELECT COUNT(*) FROM traslados t WHERE t.camillero_id=u.id AND t.estado IN ('ACEPTADA','EN_TRASLADO')) AS ocupado
       FROM usuarios u WHERE u.rol='camillero' AND u.activo=1 ORDER BY u.nombre`).all();
-    res.json(rows.map((r) => ({ ...r, en_turno: !!r.en_turno, ocupado: !!r.ocupado })));
+    res.json(rows.map((r) => ({ ...r, en_turno: !!r.en_turno, ocupado: !!r.ocupado, conectado: r.en_turno ? ws.conectado(r.id) : false })));
   });
 
   /* ---------- pacientes y lugares ---------- */

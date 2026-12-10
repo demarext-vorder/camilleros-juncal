@@ -167,6 +167,24 @@ module.exports = function rutasTraslados(app, { db, seg, ws, cfg, auth, err, tx,
     ev(id, req.user.nombre, cam ? 'ASIGNADO' : 'ASIGNACION_QUITADA', cam ? cam.nombre : null);
     emitir('nueva', id, { reasignada: true }); res.json(V.para(req.user, getTraslado(id)));
   }));
+  // Transferencia de responsabilidad: para cuando el paciente YA está retirado (o en pausa/demora) y el
+  // camillero en curso no puede continuar (emergencia, fin de turno forzado, etc.). A diferencia de
+  // reasignar, no reinicia el circuito: conserva los pasos ya verificados. La autoriza el conmutador y
+  // queda auditada con motivo obligatorio.
+  app.post('/api/traslados/:id/transferir-responsabilidad', auth('conmutador', 'admin'), seguro((req, res) => {
+    const id = entero(req.params.id), t = id && crudo(id), motivo = txt(req.body?.motivo, 200);
+    if (!t || E.TERMINALES.includes(t.fase) || ['PENDIENTE', 'ASIGNADO'].includes(t.fase)) return err(res, 409, 'Este traslado no tiene un responsable para transferir');
+    if (motivo.length < 3) return err(res, 400, 'Indicá el motivo de la transferencia');
+    const cam = db.prepare("SELECT id,nombre FROM usuarios WHERE id=? AND rol='camillero' AND activo=1 AND en_turno=1").get(entero(req.body?.camillero_id));
+    if (!cam) return err(res, 400, 'Elegí un camillero en turno');
+    if (cam.id === t.camillero_id) return err(res, 400, 'Ya es el responsable actual');
+    const anterior = t.camillero_id;
+    const r = db.prepare('UPDATE traslados SET camillero_id=? WHERE id=? AND fase=?').run(cam.id, id, t.fase);
+    if (r.changes === 0) return err(res, 409, 'El traslado cambió mientras lo operabas. Actualizá e intentá de nuevo.', { codigo: 'CONCURRENCIA' });
+    ev(id, req.user.nombre, 'RESPONSABILIDAD_TRANSFERIDA', `${motivo} · a ${cam.nombre}`);
+    seg.audit('TRASLADO_TRANSFERIDO', req.user.id, `traslado ${id}: ${anterior} → ${cam.id} (${motivo})`, req.ip);
+    emitir('actualizada', id); emitir('nueva', id, { transferida: true }); res.json(V.para(req.user, getTraslado(id)));
+  }));
   // Reasignar solo es seguro mientras NO se verificó al paciente.
   app.post('/api/traslados/:id/reasignar', auth('conmutador', 'admin'), seguro((req, res) => {
     const id = entero(req.params.id), t = id && crudo(id);
