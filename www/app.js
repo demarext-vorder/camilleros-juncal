@@ -12,13 +12,31 @@ const plug = (n) => {
 };
 const LS = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }, del: (k) => { try { localStorage.removeItem(k); } catch {} } };
 
+/* ---- Tema: automático (sistema), claro u oscuro ---- */
+const TEMAS = { auto: 'Automático', claro: 'Claro', oscuro: 'Oscuro' };
+function aplicarTema(t) {
+  const el = document.documentElement; if (t === 'claro' || t === 'oscuro') el.dataset.tema = t; else delete el.dataset.tema;
+  const dark = t === 'oscuro' || (t !== 'claro' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+  const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = dark ? '#0B1B33' : '#17365D';
+}
+aplicarTema(LS.get('cj_tema') || 'auto');
+
 const S = {
   server: NATIVE ? LS.get('cj_server') || '' : '',
-  token: LS.get('cj_token'), user: null, ws: null,
+  token: null, user: null, ws: null,
   tab: null, traslados: [], hist: [], equipo: [], stats: null, lugares: [],
   alertados: new Set(), conectado: false, admin: 'usuarios',
-  form: { pac: null, destino: '', prioridad: 'normal', req: [], nota: '', origen: '' },
+  form: { pac: null, destino: '', destinos: [], idaVuelta: false, origenLugar: '', medio: '', accesorios: [], prioridad: 'normal', req: [], nota: '', origen: '' },
   scanErr: '', nota: '', demo: false, embed: false, intro: false, introIdx: 0,
+};
+/* Sesión: en Android se guarda cifrada (Keystore); en el navegador, solo mientras dure la pestaña. Nunca en localStorage. */
+const Sesion = {
+  async cargar() {
+    LS.del('cj_token'); // limpia el almacenamiento antiguo e inseguro
+    try { return NATIVE ? ((await plug('Seguro').get({ clave: 'token' })).valor || null) : sessionStorage.getItem('cj_token'); } catch { return null; }
+  },
+  async guardar(t) { try { if (NATIVE) await plug('Seguro').set({ clave: 'token', valor: t }); else sessionStorage.setItem('cj_token', t); } catch {} },
+  async borrar() { try { if (NATIVE) await plug('Seguro').borrar({ clave: 'token' }); else sessionStorage.removeItem('cj_token'); } catch {} },
 };
 const REQS = ['Oxígeno', 'Aislamiento', 'Silla de ruedas', 'Camilla', 'Acompañante', 'Monitor'];
 
@@ -79,9 +97,11 @@ function modal(html, onMount) {
   onMount && onMount(root);
 }
 const cerrarModal = () => { $('#modal-root').innerHTML = ''; };
+document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('[data-cerrar]')) cerrarModal(); }); // sin handlers inline (CSP)
 const hace = (iso) => { const m = Math.max(0, Math.round((Date.now() - new Date(iso)) / 60000)); return m < 1 ? 'recién' : m < 60 ? `hace ${m} min` : `hace ${Math.floor(m / 60)} h ${m % 60} min`; };
 const hora = (iso) => (iso ? new Date(iso).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false }) : '—');
-const ESTADO = { EMITIDA: 'Pendiente', ACEPTADA: 'Aceptado', EN_TRASLADO: 'En traslado', COMPLETADA: 'Finalizado', CANCELADA: 'Cancelado' };
+const FASE = { PENDIENTE: 'Pendiente', ASIGNADO: 'Asignado', ACEPTADO: 'Aceptado', EN_CAMINO_ORIGEN: 'Yendo al origen', ORIGEN_VERIFICADO: 'En el origen', PACIENTE_VERIFICADO: 'Paciente verificado', EN_TRASLADO: 'En traslado', DEMORADO: 'Demorado', PAUSADO: 'Pausado', REANUDADO: 'En traslado', EN_DESTINO: 'En destino', ESPERANDO_RECEPCION: 'Esperando recepción', RETORNANDO: 'Retornando', FINALIZADO: 'Finalizado', CANCELADO: 'Cancelado', POSTERGADO: 'Postergado' };
+const ESTADO = { EMITIDA: 'Pendiente', ACEPTADA: 'Aceptado', EN_TRASLADO: 'En traslado', COMPLETADA: 'Finalizado', CANCELADA: 'Cancelado', POSTERGADA: 'Postergado' };
 const esDespacho = () => S.user && (S.user.rol === 'conmutador' || S.user.rol === 'admin');
 
 /* ---------- Nativo: notificaciones, servicio en segundo plano, escáner ---------- */
@@ -91,7 +111,7 @@ const Nat = {
     try {
       const LN = plug('LocalNotifications');
       await LN.requestPermissions();
-      await LN.createChannel({ id: 'traslados', name: 'Traslados nuevos', description: 'Avisos del conmutador', importance: 5, visibility: 1, vibration: true, lights: true });
+      await LN.createChannel({ id: 'traslados', name: 'Traslados nuevos', description: 'Avisos del conmutador', importance: 5, visibility: 0, vibration: true, lights: true });
     } catch (e) { console.warn('notif', e); }
   },
   /** Servicio nativo: mantiene la conexión con el servidor y hace sonar la alarma con el teléfono bloqueado. */
@@ -108,7 +128,7 @@ const Nat = {
     try {
       await plug('LocalNotifications').schedule({ notifications: [{ id: 2000 + (t.id % 1000), channelId: 'traslados',
         title: (t.prioridad === 'urgente' ? '🚨 URGENTE · ' : '🛏 ') + 'Nuevo traslado',
-        body: `${t.paciente} → ${t.destino}`, smallIcon: 'ic_stat_camilleros' }] });
+        body: 'Abrí la app para ver los datos', smallIcon: 'ic_stat_camilleros' }] }); // sin datos del paciente en la pantalla bloqueada
     } catch (e) { console.warn('notify', e); }
   },
 };
@@ -120,11 +140,37 @@ async function escanear(titulo, demoCode) {
     try {
       const { available } = await BS.isGoogleBarcodeScannerModuleAvailable();
       if (!available) { await BS.installGoogleBarcodeScannerModule(); toast('Instalando módulo de escaneo de Google… reintentá en unos segundos', 6000); return null; }
+      try { const v = await escanearConLinterna(titulo, BS); return v; } catch (e) { /* sin permiso o sin soporte: respaldo al escáner de Google */ if (e && e.message === 'CANCELADO') return null; }
       const { barcodes } = await BS.scan({ formats: [] });
       return barcodes && barcodes[0] ? barcodes[0].rawValue : null;
     } catch (e) { if (!/cancel/i.test(String(e && e.message))) toast('No se pudo abrir la cámara: ' + (e.message || e)); return null; }
   }
   return codigoManual(titulo + ' (modo prueba)');
+}
+/** Escáner propio sobre la cámara, con linterna. Si algo falla, escanear() usa el escáner de Google como respaldo. */
+async function escanearConLinterna(titulo, BS) {
+  const perm = await BS.requestPermissions(); if (!perm || perm.camera !== 'granted') throw new Error('SIN_PERMISO');
+  return new Promise(async (res, rej) => {
+    let fin = false; const hs = [];
+    const ui = document.createElement('div');
+    ui.innerHTML = `<div class="scanhead"><b>${esc(titulo)}</b><small>Apuntá al código dentro del recuadro</small></div>
+      <div class="scanov" style="background:transparent;pointer-events:none"><div class="scanbox"><i></i><i></i><i></i><i></i><div class="line"></div></div></div>
+      <div class="scanbar"><button class="btn" id="sc-luz">🔦 Linterna</button><button class="btn" id="sc-no">Cancelar</button></div>`;
+    const cerrar = async (v, err) => {
+      if (fin) return; fin = true;
+      for (const h of hs) { try { await h.remove(); } catch (e) { /* ya liberado */ } }
+      try { await BS.stopScan(); } catch (e) { /* ya detenido */ }
+      document.body.classList.remove('barcode-scanner-active'); ui.remove(); err ? rej(err) : res(v);
+    };
+    try {
+      const alLeer = (e) => { const b = (e.barcodes || [e.barcode])[0]; if (b && b.rawValue) { navigator.vibrate && navigator.vibrate(120); cerrar(b.rawValue); } };
+      for (const ev of ['barcodesScanned', 'barcodeScanned']) { try { hs.push(await BS.addListener(ev, alLeer)); } catch (e) { /* evento no disponible en esta versión */ } }
+      document.body.classList.add('barcode-scanner-active'); document.body.appendChild(ui);
+      $('#sc-no').onclick = () => cerrar(null, new Error('CANCELADO'));
+      $('#sc-luz').onclick = async () => { try { await BS.toggleTorch(); } catch (e) { toast('Este teléfono no permite usar la linterna'); } };
+      await BS.startScan({ formats: [] });
+    } catch (e) { cerrar(null, e); }
+  });
 }
 function escaneoSimulado(titulo, code) {
   return new Promise((res) => {
@@ -136,7 +182,7 @@ function escaneoSimulado(titulo, code) {
 }
 const embedDelay = (ms) => ms;
 function codigoManual(titulo) {
-  return new Promise((res) => modal(`<h3>${esc(titulo)}</h3><p class="hint">Escribí o pegá el código de la pulsera / QR (DNI, código de pulsera o historia clínica).</p>
+  return new Promise((res) => modal(`<h3>${esc(titulo)}</h3><p class="hint">Escribí el código impreso en la pulsera. El ingreso manual queda registrado y se informa al conmutador.</p>
     <input id="cm" autocomplete="off" autofocus placeholder="Código"><div style="height:12px"></div>
     <button class="btn" id="cmok">Confirmar</button><button class="link" id="cmno" style="width:100%">Cancelar</button>`, () => {
     const done = (v) => { cerrarModal(); res(v); };
@@ -151,33 +197,65 @@ function beep() {
 
 /* ---------- Sesión / conexión ---------- */
 function salir(silencioso) {
-  if (S.token && !silencioso) api('/logout', 'POST').catch(() => {});
+  const tk = (LS.get('cj_push') || '').split('|')[0];
+  if (S.token && !silencioso) api('/logout', 'POST', tk ? { token_push: tk } : undefined).catch(() => {});
+  LS.del('cj_push'); LS.del('cj_cola'); clearTimeout(wsTimer);
   if (!S.demo) Nat.servicio(false);
   S.demo = false; Demo.onMessage(null);
   if (S.ws) { S.ws.onclose = null; S.ws.close(); S.ws = null; }
-  S.token = null; S.user = null; LS.del('cj_token'); S.tab = null; render();
+  S.token = null; S.user = null; Sesion.borrar(); S.tab = null; render();
 }
-function conectarWS() {
+
+/* ---- Fase 8: cola sin conexión y notificaciones push ----
+   Solo se encolan MENSAJES. Nunca verificaciones, aceptaciones ni cierres: esas acciones exigen confirmación inmediata del servidor. */
+const COLA_MAX = 20, COLA_VIDA_MS = 10 * 60 * 1000;
+const leerCola = () => { try { return JSON.parse(LS.get('cj_cola') || '[]'); } catch { return []; } };
+const guardarCola = (c) => LS.set('cj_cola', JSON.stringify(c.slice(-COLA_MAX)));
+function encolarMensaje(cuerpo) { const c = leerCola(); c.push({ cuerpo, t: Date.now() }); guardarCola(c); }
+async function vaciarCola() {
+  const c = leerCola().filter((x) => Date.now() - x.t < COLA_VIDA_MS); if (!c.length) return guardarCola([]);
+  const quedan = []; let enviados = 0;
+  for (const x of c) { try { await api('/mensajes', 'POST', x.cuerpo); enviados++; } catch (e) { if (!/conexión/i.test(e.message)) continue; quedan.push(x); } }
+  guardarCola(quedan); if (enviados) toast(`${enviados} mensaje(s) pendiente(s) enviado(s) ✔`);
+}
+async function registrarPush() {
+  if (!NATIVE || S.demo || !S.token) return;
+  try { const { token } = await plug('Alerta').tokenPush(); if (token && LS.get('cj_push') !== token + '|' + S.user.id) { await api('/dispositivos', 'POST', { token }); LS.set('cj_push', token + '|' + S.user.id); } } catch (e) { /* Firebase no configurado en este APK */ }
+}
+async function conectarWS() {
   if (S.demo) { S.conectado = true; Demo.onMessage(onMensaje); return; }
-  if (S.ws) { S.ws.onclose = null; try { S.ws.close(); } catch {} }
+  if (S.ws) { S.ws.onclose = null; try { S.ws.close(); } catch {} S.ws = null; }
+  if (!S.token) return;
+  let ticket;
+  try { ticket = (await api('/ws-ticket', 'POST')).ticket; } catch { if (S.token) reintentarWS(); return; }
   if (!S.token) return;
   const base = (S.server || location.origin).replace(/^http/, 'ws');
-  const ws = new WebSocket(`${base}/ws?token=${S.token}`); S.ws = ws;
-  ws.onopen = () => { S.conectado = true; cargar(); pintarEstado(); };
-  ws.onmessage = (e) => { const m = JSON.parse(e.data); onMensaje(m); };
-  ws.onclose = () => { S.conectado = false; pintarEstado(); if (S.token) setTimeout(conectarWS, 3000); };
+  const ws = new WebSocket(`${base}/ws`); S.ws = ws;
+  ws.onopen = () => ws.send(JSON.stringify({ tipo: 'auth', ticket }));
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.tipo === 'listo') { S.conectado = true; wsEspera = 1000; cargar(); pintarEstado(); vaciarCola(); registrarPush(); } else onMensaje(m); };
+  ws.onclose = (e) => { S.conectado = false; pintarEstado(); if (S.token && e.code !== 4001) reintentarWS(); else if (S.token) api('/me').catch(() => {}); };
 }
+/* Reconexión con espera creciente (1 s → 30 s, con variación) y reintento inmediato al volver la red o la app. */
+let wsEspera = 1000, wsTimer = null;
+function reintentarWS() {
+  clearTimeout(wsTimer); const t = wsEspera * (0.8 + Math.random() * 0.4); wsEspera = Math.min(wsEspera * 2, 30000);
+  wsTimer = setTimeout(conectarWS, t);
+}
+const reconectarYa = () => { if (S.token && !S.demo && (!S.ws || S.ws.readyState > 1)) { wsEspera = 1000; clearTimeout(wsTimer); conectarWS(); } };
+window.addEventListener('online', reconectarYa); document.addEventListener('visibilitychange', () => { if (!document.hidden) reconectarYa(); });
 const pintarEstado = () => { const el = $('#conn'); if (el) el.innerHTML = live(); };
 
 function onMensaje(m) {
+  if (m.tipo === 'mensaje' && m.mensaje) { navigator.vibrate && navigator.vibrate([200, 100, 200]); beep(); toast(`💬 ${m.mensaje.de}: ${m.mensaje.texto}`, 7000); return; }
   if (m.tipo === 'nueva' && S.user.rol === 'camillero' && m.traslado && !S.alertados.has(m.traslado.id + m.traslado.emitido_en + (m.devuelta ? 'd' : ''))) {
     S.alertados.add(m.traslado.id + m.traslado.emitido_en + (m.devuelta ? 'd' : ''));
     if (!miActivo()) alertaNueva(m.traslado);
   }
   if (m.tipo === 'actualizada' && S.user.rol === 'camillero' && m.traslado && m.traslado.camillero_id !== S.user.id && !m.cancelada) {
-    const a = $('.alert-bg'); if (a && a.dataset.id == m.traslado.id) { a.remove(); stopAlarm(); toast(`${m.traslado.camillero || 'Otro camillero'} tomó el traslado`); }
+    const a = $('.alert-bg'); if (a && a.dataset.id == m.traslado.id && !(m.traslado.estado === 'EMITIDA')) { a.remove(); stopAlarm(); toast(m.traslado.estado === 'POSTERGADA' ? 'El conmutador postergó el traslado' : m.traslado.estado === 'CANCELADA' ? 'El conmutador canceló el traslado' : `${m.traslado.camillero || 'Otro camillero'} tomó el traslado`); }
   }
   if (m.tipo === 'actualizada' && m.cancelada && S.user.rol === 'camillero' && m.traslado.camillero_id === S.user.id) toast('⚠ El conmutador canceló tu traslado', 6000);
+  if (m.cancelacion_solicitada && S.user.rol === 'camillero') { navigator.vibrate && navigator.vibrate([300, 100, 300]); toast('⚠ El conmutador pidió cancelar el traslado. Confirmá la entrega del paciente.', 8000); }
   cargar();
 }
 
@@ -188,6 +266,7 @@ async function cargar() {
     if (S.user.rol === 'camillero') S.hist = await api('/traslados?historial=1');
     else { S.equipo = await api('/equipo'); S.stats = await api('/estadisticas'); }
     if (!S.lugares.length) S.lugares = await api('/lugares');
+    if (!S.catalogos && !S.demo) { try { S.catalogos = await api('/catalogos'); } catch (e) { /* servidor sin catálogos */ } }
     S.conectado = true;
   } catch (e) { if (S.token) S.conectado = false; }
   render(true);
@@ -238,11 +317,13 @@ function bindMenu() {
   const m = $('#menu'); if (!m) return;
   m.onclick = () => modal(`<h3>${esc(S.user.nombre)}</h3><p class="hint">Rol: ${esc(S.user.rol)} · usuario ${esc(S.user.usuario)}</p>
     <button class="btn ghost" id="m-pin">🔒 Cambiar mi PIN</button><div style="height:8px"></div>
+    <label style="margin-top:0">Apariencia</label><div class="chips" id="m-tema">${Object.entries(TEMAS).map(([k, v]) => `<button class="chip ${(LS.get('cj_tema') || 'auto') === k ? 'on' : ''}" data-tema="${k}">${v}</button>`).join('')}</div><div style="height:8px"></div>
     ${NATIVE ? '<button class="btn ghost" id="m-test">🔔 Probar alarma con el teléfono bloqueado</button><div style="height:8px"></div>' : ''}
     ${NATIVE && !S.demo ? '<button class="btn ghost" id="m-srv">🌐 Servidor</button><div style="height:8px"></div>' : ''}
     <button class="btn red" id="m-out">${S.demo ? 'Salir de la demo' : 'Cerrar sesión'}</button>`, () => {
     $('#m-out').onclick = () => { cerrarModal(); S.demo ? salirDemo() : salir(); };
     $('#m-pin').onclick = cambiarPin;
+    document.querySelectorAll('#m-tema [data-tema]').forEach((b) => (b.onclick = () => { LS.set('cj_tema', b.dataset.tema); aplicarTema(b.dataset.tema); document.querySelectorAll('#m-tema .chip').forEach((x) => x.classList.toggle('on', x === b)); }));
     const tb = $('#m-test'); if (tb) tb.onclick = async () => { try { await plug('Alerta').probar({ segundos: 10 }); cerrarModal(); toast('Bloqueá el teléfono ahora: sonará en 10 segundos', 6000); } catch (e) { toast('No se pudo programar la prueba: ' + (e.message || e), 6000); } };
     const s = $('#m-srv'); if (s) s.onclick = () => { cerrarModal(); salir(); S.server = ''; LS.del('cj_server'); render(); };
   });
@@ -256,13 +337,13 @@ function cambiarPin() {
 /* ----- Servidor (solo APK) ----- */
 function vistaServidor(app) {
   app.innerHTML = `<div class="login"><div class="logo"><img src="logo.svg" alt=""><h1>Camilleros Juncal</h1><p>Primera configuración</p></div>
-    <label>Dirección del servidor de traslados</label><input id="srv" inputmode="url" placeholder="http://192.168.1.50:3000" value="${esc(S.server)}">
-    <p class="hint">La da el área de sistemas. Ejemplo: http://192.168.1.50:3000 o https://traslados.sanatorio.com</p><div style="height:10px"></div>
+    <label>Dirección del servidor de traslados</label><input id="srv" inputmode="url" placeholder="https://traslados.sanatorio.com" value="${esc(S.server)}">
+    <p class="hint">La da el área de sistemas. Ejemplo: https://traslados.sanatorio.com</p><div style="height:10px"></div>
     <div id="e"></div><button class="btn" id="go">Guardar y continuar</button>
     <div class="row" style="justify-content:center;flex-wrap:wrap"><button class="link" id="s-demo">🎬 Probar demo sin servidor</button><button class="link" id="s-how">ℹ️ ¿Cómo funciona?</button></div></div>`;
   $('#s-demo').onclick = elegirDemo; $('#s-how').onclick = () => { S.intro = true; S.introIdx = 0; render(); };
   $('#go').onclick = async () => {
-    const v = $('#srv').value.trim().replace(/\/+$/, ''); if (!/^https?:\/\//.test(v)) return ($('#e').innerHTML = '<div class="err">Debe empezar con http:// o https://</div>');
+    const v = $('#srv').value.trim().replace(/\/+$/, ''); if (!(window.CJ_HTTP ? /^https?:\/\//i : /^https:\/\//i).test(v)) return ($('#e').innerHTML = '<div class="err">La dirección debe empezar con https:// (conexión segura).</div>');
     try { const r = await fetch(v + '/api/health'); if (!r.ok) throw 0; S.server = v; LS.set('cj_server', v); render(); }
     catch { $('#e').innerHTML = '<div class="err">No se pudo conectar. Revisá la dirección y que el celular esté en la red del sanatorio.</div>'; }
   };
@@ -280,7 +361,7 @@ function vistaLogin(app) {
   const go = async () => {
     try {
       const r = await api('/login', 'POST', { usuario: $('#u').value, pin: $('#p').value });
-      S.token = r.token; S.user = r.usuario; LS.set('cj_token', r.token); LS.set('cj_user', r.usuario.usuario); S.demo = false;
+      S.token = r.token; S.user = r.usuario; await Sesion.guardar(r.token); LS.set('cj_user', r.usuario.usuario); S.demo = false;
       S.tab = null; await iniciarSesion();
     } catch (e) { $('#e').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
   };
@@ -307,7 +388,7 @@ function elegirDemo() {
     <button class="btn big" id="d-cam">${AV()} Soy camillero</button><div style="height:10px"></div>
     <button class="btn big navy" id="d-con">☎️ Soy conmutador</button>
     <p class="hint" style="margin-top:12px">Tip: abrí la demo en dos pestañas, una como conmutador y otra como camillero, y vas a ver cómo se comunican.</p>
-    <button class="link" style="width:100%" onclick="cerrarModal()">Cancelar</button>`, () => {
+    <button class="link" style="width:100%" data-cerrar>Cancelar</button>`, () => {
     $('#d-cam').onclick = () => { cerrarModal(); iniciarDemo('camillero'); };
     $('#d-con').onclick = () => { cerrarModal(); iniciarDemo('conmutador'); };
   });
@@ -388,7 +469,7 @@ function cardTraslado(t, opts = {}) {
     ...rq.map((x) => `<span class="chip ${/ox[ií]geno|aislamiento/i.test(x) ? 'warn' : ''}">${esc(x)}</span>`)].join('');
   return `<div class="card ${t.prioridad === 'urgente' && t.estado === 'EMITIDA' ? 'urg' : ''}">
     ${opts.compact ? '' : `<div class="row"><span class="pill ${t.prioridad === 'urgente' ? 'urg' : 'norm'}">${t.prioridad === 'urgente' ? '🚨 URGENTE' : 'NORMAL'}</span>
-    <span class="pill e-${t.estado}">${ESTADO[t.estado]}</span><span class="sp"></span><span class="meta">${hace(t.emitido_en)}</span></div>`}
+    <span class="pill e-${t.estado}">${t.fase ? FASE[t.fase] : ESTADO[t.estado]}</span><span class="sp"></span><span class="meta">${hace(t.emitido_en)}</span></div>`}
     <div class="pname">${esc(t.paciente)}</div><div class="meta">DNI ${esc(t.dni)} · Cama ${esc(t.cama || '—')}</div>
     ${opts.compact ? '' : `<div class="route"><div class="rl"><i></i><u></u><i class="d"></i></div><div class="rt"><div><small>Retirar de</small><b>${esc(t.origen || '—')}</b></div><div><small>Llevar a</small><b>${esc(t.destino)}</b></div></div></div>`}
     ${opts.compact ? `<div class="meta"><b>Llevar a:</b> ${esc(t.destino)}</div>` : ''}<div class="chips">${flags}</div>${t.camillero ? `<div class="resp">${AV()} Camillero responsable: <b>${esc(t.camillero)}</b></div>` : ''}${t.nota_emision ? `<div class="meta">📝 ${esc(t.nota_emision)}</div>` : ''}${opts.extra || ''}</div>`;
@@ -417,59 +498,166 @@ function vistaCamillero(app) {
   app.querySelectorAll('[data-ac]').forEach((b) => (b.onclick = () => accion(`/traslados/${b.dataset.ac}/aceptar`, null, () => { S.tab = 'mio'; })));
   bindMio(act);
 }
-function vistaMiTraslado(t) {
+const btnMsg = () => (S.demo ? '' : '<div class="row" style="justify-content:center"><button class="link" id="msg-btn">💬 Mensajes con el conmutador</button></div>');
+function vistaMiTraslado(t) { return vistaMiTrasladoBase(t) + (t && !S.finalizado ? btnMsg() : ''); }
+function vistaMiTrasladoBase(t) {
   if (S.finalizado) { const f = S.finalizado; return `<div class="card done-card"><div class="ck">${ICON('check')}</div><h2 style="margin:0">Traslado finalizado</h2><p class="meta">${esc(f.paciente)} entregado en <b>${esc(f.destino)}</b></p><p class="meta">Responsable: <b>${esc(f.camillero || S.user.nombre)}</b> · Duración: ${Math.max(1, Math.round((new Date(f.completado_en) - new Date(f.aceptado_en)) / 60000))} min</p><button class="btn" id="fin-ok">Listo</button></div>`; }
   if (!t) return `<div class="empty">${bigIco('check')}<b>No tenés un traslado en curso</b><div>Aceptá uno desde “Pendientes”.</div></div>`;
+  if (t.fase) { const v = vistaCircuito(t); if (v) return v; }
   const paso = t.estado === 'ACEPTADA' ? 1 : 2;
   const steps = `<div class="steps"><div class="done"><i></i>Aceptado</div><div class="${paso === 1 ? 'cur' : 'done'}"><i></i>Paciente</div><div class="${paso === 2 ? 'cur' : ''}"><i></i>Destino</div></div>`;
   const err = S.scanErr ? `<div class="err">${esc(S.scanErr)}</div>` : '';
   if (paso === 1) return `${steps}<div class="big-instr"><small>Paso 1 · Buscar al paciente</small><b>${esc(t.origen || '—')}</b></div>
     ${cardTraslado(t, { compact: true })}${err}
     <button class="btn big green" id="scan-pac">${ICON('camera')} ESCANEAR PULSERA</button>
-    <div class="row" style="justify-content:center;margin:2px 0 10px"><button class="link" id="man-pac">Ingresar código a mano</button><button class="link" id="liberar" style="color:#9b1c1c">Devolver traslado</button></div>`;
-  return `${steps}<div class="ok">✔ Paciente verificado: ${esc(t.paciente)}</div><div class="big-instr"><small>Paso 2 · Llevar a</small><b>${esc(t.destino)}</b></div>${err}
+    <div class="row" style="justify-content:center;margin:2px 0 10px"><button class="link" id="man-pac">Ingresar código a mano</button><button class="link peligro" id="liberar">Devolver traslado</button></div>`;
+  return `${steps}<div class="ok">✔ Paciente verificado: ${esc(t.paciente)}</div><div class="big-instr"><small>Paso 2 · Llevar a</small><b>${esc(t.destino)}</b></div>${t.cancelacion_solicitada_en ? (t.cancelacion_resuelta_en ? '<div class="ok">Entrega confirmada. Esperando la confirmación del conmutador.</div>' : '<div class="err">⚠ El conmutador pidió cancelar este traslado. Dejá al paciente en un lugar seguro, con personal a cargo, y confirmá la entrega.</div><button class="btn big red" id="res-canc">CONFIRMAR ENTREGA DEL PACIENTE</button>') : ''}${err}
     <button class="btn big green" id="scan-dest">${ICON('scan')} ESCANEAR QR DEL DESTINO</button>
     <div class="row" style="justify-content:center;margin:2px 0 10px"><button class="link" id="man-dest">Ingresar código a mano</button></div>
     <div class="card"><label style="margin-top:0">Nota o aviso del paciente (opcional)</label>
     <div class="chips">${['Tranquilo', 'Con dolor', 'Con suero', 'Mareado', 'Familiar acompaña'].map((c) => `<button class="chip" data-nota="${c}">${c}</button>`).join('')}</div>
     <textarea id="nota" rows="2" placeholder="Ej.: llegó con suero colocado…">${esc(S.nota)}</textarea></div>`;
 }
+
+/* ---- Fase 4: circuito configurable (solo si el servidor envía `fase`; la demo conserva el flujo anterior) ---- */
+const PASO_TXT = { medio: ['Verificar el medio de transporte', 'ESCANEAR MEDIO DE TRANSPORTE', 'Código del medio de transporte'], origen: ['Ir al origen', 'ESCANEAR QR DEL ORIGEN', 'Código del origen (ej. LUG-UTI1)'] };
+function pedirMotivo(titulo, ayuda) {
+  return new Promise((res) => { modal(`<h3>${titulo}</h3><p class="hint">${ayuda}</p><textarea id="pm" rows="3" maxlength="200"></textarea><div style="height:12px"></div><button class="btn" id="pm-ok">Continuar</button>`);
+    $('#pm-ok').onclick = () => { const v = $('#pm').value.trim(); cerrarModal(); res(v || null); }; });
+}
+function barraPausa(t) {
+  const p = t.pausa_activa; if (!p) return '';
+  return `<div class="card" style="border-left:4px solid var(--warn,#D97706)"><b>${t.fase === 'DEMORADO' ? 'Demora informada' : 'Traslado pausado'}</b><div class="meta">${esc(p.motivo)} · desde ${hora(p.inicio)}</div><div style="height:8px"></div><button class="btn big" id="reanudar">REANUDAR</button></div>`;
+}
+function vistaCircuito(t) {
+  const err = S.scanErr ? `<div class="err">${esc(S.scanErr)}</div>` : '';
+  const pausar = `<button class="link" id="pausar">Pausar o informar demora</button>`;
+  if (['PAUSADO', 'DEMORADO'].includes(t.fase)) return `${barraPausa(t)}${cardTraslado(t, { compact: true })}`;
+  if (['EN_DESTINO', 'ESPERANDO_RECEPCION'].includes(t.fase)) return `<div class="ok">✔ Llegaste a ${esc(t.destino)}</div>${err}
+    <div class="card"><label style="margin-top:0">¿Quién recibe al paciente?</label><input id="receptor" maxlength="80" placeholder="Nombre y función"><label>Nota (opcional)</label><textarea id="rnota" rows="2"></textarea></div>
+    <button class="btn big green" id="recepcion">REGISTRAR RECEPCIÓN</button>${t.fase === 'EN_DESTINO' ? '<div class="row" style="justify-content:center"><button class="link" id="esperar-rec">Todavía no hay quién reciba</button></div>' : ''}`;
+  if (t.estado === 'ACEPTADA' && t.proximo_paso) {
+    const k = t.proximo_paso, lista = `<div class="chips">${(t.pasos || []).map((p) => `<span class="chip ${p.hecho ? 'on' : ''}">${p.hecho ? '✔ ' : ''}${esc(p.etiqueta)}</span>`).join('')}</div>`;
+    if (k === 'medio' || k === 'origen') return `${lista}<div class="big-instr"><small>${PASO_TXT[k][0]}</small><b>${esc(k === 'origen' ? (t.origen || '—') : (t.medio_transporte || '—'))}</b></div>${cardTraslado(t, { compact: true })}${err}
+      <button class="btn big green" id="scan-paso" data-paso="${k}">${ICON('camera')} ${PASO_TXT[k][1]}</button>
+      <div class="row" style="justify-content:center;margin:2px 0 10px">${pausar}<button class="link peligro" id="liberar">Devolver traslado</button></div>`;
+    if (k === 'accesorios') return `${lista}<div class="ok">✔ Paciente verificado: ${esc(t.paciente)}</div><div class="big-instr"><small>Verificá los accesorios antes de salir</small></div>${err}
+      ${(t.accesorios || []).map((a) => `<div class="card row"><b style="flex:1">${esc(a.nombre)}</b>${a.verificado ? '<span class="ok">✔</span>' : `<button class="btn" data-acc="${a.id}" data-req="${a.requiere_verificacion ? 1 : 0}">${a.requiere_verificacion ? 'Escanear' : 'Confirmar'}</button>`}</div>`).join('')}
+      <div class="row" style="justify-content:center">${pausar}</div>`;
+    if (k === 'paciente') return `${lista}<div class="big-instr"><small>Buscar al paciente</small><b>${esc(t.origen || '—')}</b></div>${cardTraslado(t, { compact: true })}${err}
+      <button class="btn big green" id="scan-pac">${ICON('camera')} ESCANEAR PULSERA</button>
+      <div class="row" style="justify-content:center;margin:2px 0 10px"><button class="link" id="man-pac">Ingresar código a mano</button>${pausar}<button class="link peligro" id="liberar">Devolver traslado</button></div>`;
+  }
+  if (t.fase === 'PACIENTE_VERIFICADO' && t.proximo_paso === 'accesorios') return null;
+  return null;
+}
 function bindMio(t) {
   const fin = $('#fin-ok'); if (fin) fin.onclick = () => { S.finalizado = null; S.tab = 'pend'; render(); };
   if (!t) return;
-  const retirar = async (codigo) => {
+  const retirar = async (codigo, manual = false) => {
     if (!codigo) return; S.scanErr = '';
-    try { await api(`/traslados/${t.id}/retirar`, 'POST', { codigo }); navigator.vibrate && navigator.vibrate(150); await cargar(); }
+    try { await api(`/traslados/${t.id}/retirar`, 'POST', { codigo, manual }); navigator.vibrate && navigator.vibrate(150); await cargar(); }
     catch (e) { S.scanErr = e.message; navigator.vibrate && navigator.vibrate([300, 100, 300]); beep(); render(); }
   };
   const completar = async (codigo) => {
     if (!codigo) return; S.scanErr = '';
-    try { const r = await api(`/traslados/${t.id}/completar`, 'POST', { codigo, nota: S.nota }); S.nota = ''; S.finalizado = r; navigator.vibrate && navigator.vibrate(200); await cargar(); }
+    try {
+      const r = await api(`/traslados/${t.id}/completar`, 'POST', { codigo, nota: S.nota }); S.nota = '';
+      if (r.estado === 'COMPLETADA') S.finalizado = r; else toast(`✔ Destino verificado. Siguiente: ${r.destino} (${r.destino_num}/${r.destinos_total})`, 5000);
+      navigator.vibrate && navigator.vibrate(200); await cargar();
+    }
     catch (e) { S.scanErr = e.message; navigator.vibrate && navigator.vibrate([300, 100, 300]); beep(); render(); }
   };
-  const a = $('#scan-pac'); if (a) a.onclick = async () => retirar(await escanear('Escaneá la pulsera del paciente', S.demo ? Demo.pacienteCodigo(t.paciente_id) : null));
-  const b = $('#man-pac'); if (b) b.onclick = async () => retirar(await codigoManual('Código de la pulsera'));
+  const verificarPaso = async (paso, codigo, manual = false) => {
+    if (!codigo) return; S.scanErr = ''; let motivo_manual;
+    if (manual) { motivo_manual = await pedirMotivo('Ingreso manual', 'Es excepcional: indicá por qué no se pudo escanear (ej. la cámara no lee la pulsera). Queda registrado.'); if (!motivo_manual) return; }
+    try { await api(`/traslados/${t.id}/verificar`, 'POST', { paso, codigo, manual, motivo_manual }); navigator.vibrate && navigator.vibrate(150); await cargar(); }
+    catch (e) { S.scanErr = e.message; navigator.vibrate && navigator.vibrate([300, 100, 300]); beep(); render(); }
+  };
+  if (t.fase) { const o = (r, f) => { const x = $(r); if (x) x.onclick = f; };
+    o('#scan-paso', async (ev) => { const k = ev.currentTarget.dataset.paso; verificarPaso(k, await escanear(PASO_TXT[k][1].toLowerCase(), null)); });
+    o('#reanudar', () => accion(`/traslados/${t.id}/reanudar`));
+    o('#esperar-rec', () => accion(`/traslados/${t.id}/esperar-recepcion`));
+    o('#recepcion', () => accion(`/traslados/${t.id}/recepcion`, { receptor: $('#receptor').value, nota: $('#rnota').value }));
+    o('#pausar', () => { const mot = (S.catalogos && S.catalogos.motivos_pausa) || [];
+      modal(`<h3>Pausa o demora</h3><label>Motivo</label><select id="pz-m">${mot.map((m) => `<option value="${esc(m.codigo)}">${esc(m.nombre)}</option>`).join('')}</select><label>Detalle (obligatorio si es "Otro")</label><textarea id="pz-o" rows="2" maxlength="300"></textarea><div style="height:10px"></div><button class="btn" id="pz-ok">Pausar</button><div style="height:8px"></div><button class="btn" id="pz-d">Solo informar demora</button>`);
+      const env = (tipo) => { const b = { motivo: $('#pz-m').value, observacion: $('#pz-o').value, tipo }; cerrarModal(); accion(`/traslados/${t.id}/pausar`, b); };
+      $('#pz-ok').onclick = () => env('PAUSA'); $('#pz-d').onclick = () => env('DEMORA'); });
+    document.querySelectorAll('[data-acc]').forEach((b) => (b.onclick = async () => {
+      const codigo = b.dataset.req === '1' ? await escanear('Escaneá el código del accesorio', null) : 'OK'; if (!codigo) return;
+      accion(`/traslados/${t.id}/accesorios/${b.dataset.acc}/verificar`, { codigo }); }));
+  }
+  const a = $('#scan-pac'); if (a) a.onclick = async () => (t.fase ? verificarPaso('paciente', await escanear('Escaneá la pulsera del paciente', null)) : retirar(await escanear('Escaneá la pulsera del paciente', S.demo ? Demo.pacienteCodigo(t.paciente_id) : null)));
+  const b = $('#man-pac'); if (b) b.onclick = async () => { const c = await codigoManual('Código de la pulsera'); return t.fase ? verificarPaso('paciente', c, true) : retirar(c, true); };
   const c = $('#scan-dest'); if (c) c.onclick = async () => { S.nota = $('#nota').value; completar(await escanear('Escaneá el QR del destino', S.demo ? t.destino_codigo : null)); };
   const d = $('#man-dest'); if (d) d.onclick = async () => { S.nota = $('#nota').value; completar(await codigoManual('Código del destino (ej. LUG-RX01)')); };
+  const rc = $('#res-canc'); if (rc) rc.onclick = () => modal(`<h3>Confirmar entrega</h3><p class="hint">Indicá dónde y a quién quedó entregado el paciente.</p><textarea id="rcn" rows="3" placeholder="Ej.: Entregado en 304-A a enfermería (Laura)"></textarea><div style="height:12px"></div><button class="btn red" id="rc-ok">Confirmar</button><button class="link" style="width:100%" data-cerrar>Volver</button>`, () => {
+    $('#rc-ok').onclick = () => { const nota = $('#rcn').value; cerrarModal(); accion(`/traslados/${t.id}/resolver-cancelacion`, { nota }); }; });
+  const mb = $('#msg-btn'); if (mb) mb.onclick = () => abrirMensajes(t.id, null, 'Conmutador');
   const n = $('#nota'); if (n) n.oninput = () => (S.nota = n.value);
   document.querySelectorAll('[data-nota]').forEach((x) => (x.onclick = () => { S.nota = (S.nota ? S.nota + ', ' : '') + x.dataset.nota; $('#nota').value = S.nota; }));
-  const l = $('#liberar'); if (l) l.onclick = () => modal(`<h3>¿Devolver el traslado?</h3><p class="hint">Vuelve a la lista para que lo tome otro camillero.</p><button class="btn red" id="lib-ok">Sí, devolver</button><button class="link" style="width:100%" onclick="cerrarModal()">No</button>`, () => {
+  const l = $('#liberar'); if (l) l.onclick = () => modal(`<h3>¿Devolver el traslado?</h3><p class="hint">Vuelve a la lista para que lo tome otro camillero.</p><button class="btn red" id="lib-ok">Sí, devolver</button><button class="link" style="width:100%" data-cerrar>No</button>`, () => {
     $('#lib-ok').onclick = () => { cerrarModal(); accion(`/traslados/${t.id}/liberar`, { motivo: 'Devuelto por camillero' }, () => { S.tab = 'pend'; }); }; });
 }
 
 /* ----- Conmutador / Admin ----- */
+
+/* ---- Fase 7: mensajería y estadísticas (no disponible en la demo) ---- */
+async function abrirMensajes(tid, aId, nombre) {
+  const [lista, rap] = await Promise.all([api('/mensajes?traslado_id=' + tid).catch(() => []), api('/mensajes-rapidos').catch(() => [])]);
+  const burbuja = (m) => `<div class="msg ${m.de_id === S.user.id ? 'mio' : ''}"><b>${esc(m.de)}</b> <small>${hora(m.ts)}</small><div>${esc(m.texto)}</div></div>`;
+  modal(`<h3>Mensajes${nombre ? ' · ' + esc(nombre) : ''}</h3><div class="tl" id="msgs" style="max-height:34vh;overflow:auto">${lista.map(burbuja).join('') || '<div class="meta">Todavía no hay mensajes.</div>'}</div>
+    <div class="chips">${rap.map((r) => `<button class="chip" data-rap="${r.id}">${esc(r.texto)}</button>`).join('')}</div>
+    <textarea id="msg-t" rows="2" maxlength="300" placeholder="Escribí un mensaje corto (sin datos clínicos)"></textarea><div style="height:8px"></div><button class="btn" id="msg-ok">Enviar</button>`, () => {
+    const enviar = async (cuerpo) => { const c = { traslado_id: tid, ...(aId ? { a_id: aId } : {}), ...cuerpo }; try { await api('/mensajes', 'POST', c); cerrarModal(); toast('Mensaje enviado ✔'); } catch (e) { if (/conexión/i.test(e.message)) { encolarMensaje(c); cerrarModal(); toast('Sin conexión: el mensaje se enviará cuando vuelva (hasta 10 min)', 6000); } else toast(e.message, 5000); } };
+    document.querySelectorAll('[data-rap]').forEach((b) => (b.onclick = () => enviar({ rapido_id: Number(b.dataset.rap) })));
+    $('#msg-ok').onclick = () => { const t = $('#msg-t').value.trim(); if (t) enviar({ texto: t }); };
+    const f = $('#msgs'); if (f) f.scrollTop = f.scrollHeight;
+    lista.filter((m) => m.de_id !== S.user.id && !m.leido_en).forEach((m) => api(`/mensajes/${m.id}/leido`, 'POST').catch(() => {}));
+  });
+}
+const rangoFechas = (dias) => { const f = (d) => d.toLocaleDateString('sv-SE'), h = new Date(), d = new Date(Date.now() - dias * 86400000); return { desde: f(d), hasta: f(h) }; };
+async function descargar(formato) {
+  const { desde, hasta } = S.periodo || rangoFechas(0);
+  try {
+    const r = await fetch(`${S.server}/api/estadisticas/exportar?formato=${formato}&desde=${desde}&hasta=${hasta}`, { headers: { Authorization: 'Bearer ' + S.token } });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'No se pudo generar el reporte');
+    const blob = await r.blob(), nombre = `traslados_${desde}_${hasta}.${formato}`;
+    const file = new File([blob], nombre, { type: blob.type });
+    if (NATIVE && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: nombre }); return; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nombre; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (e) { if (e.name !== 'AbortError') toast(e.message, 5000); }
+}
+function vistaEstadisticas() {
+  const e = S.estad, p = S.periodo || rangoFechas(0), m = (s) => (s == null ? '–' : s < 60 ? s + ' s' : Math.round(s / 60) + ' min');
+  const tab = (o) => Object.entries(o || {}).map(([k, v]) => `<div class="team"><div style="flex:1">${esc(k)}</div><b>${v}</b></div>`).join('') || '<div class="meta">Sin datos</div>';
+  return `<div class="card"><b>Período</b><div class="chips"><button class="chip" data-per="0">Hoy</button><button class="chip" data-per="7">7 días</button><button class="chip" data-per="30">30 días</button></div>
+    <div class="row" style="gap:8px"><input type="date" id="p-d" value="${p.desde}"><input type="date" id="p-h" value="${p.hasta}"></div><div style="height:8px"></div><button class="btn" id="p-ok">Ver</button></div>
+    ${e ? `<div class="stats"><div class="stat"><b>${e.total}</b><span>Traslados</span></div><div class="stat"><b>${e.completados}</b><span>Completados</span></div><div class="stat"><b>${e.cancelados}</b><span>Cancelados</span></div><div class="stat"><b>${m(e.tiempos_seg.respuesta.media)}</b><span>Respuesta media</span></div><div class="stat"><b>${m(e.tiempos_seg.efectivo.media)}</b><span>Traslado efectivo</span></div></div>
+    <div class="grid2"><div class="card"><b>Por destino</b>${tab(e.por_destino)}</div><div class="card"><b>Completados por camillero</b>${tab(e.por_camillero)}</div></div>
+    <div class="card"><b>Pausas y demoras</b>${(e.pausas || []).map((x) => `<div class="team"><div style="flex:1">${esc(x.tipo === 'DEMORA' ? 'Demora' : 'Pausa')} · ${esc(x.motivo)}</div><b>${x.n}</b></div>`).join('') || '<div class="meta">Sin pausas</div>'}</div>
+    <div class="card"><b>Exportar</b><div class="hint">Los reportes no incluyen nombres, DNI ni historia clínica.</div><div class="row" style="gap:8px"><button class="btn" id="x-csv">Descargar CSV</button><button class="btn" id="x-pdf">Descargar PDF</button></div></div>` : '<div class="empty">Cargando…</div>'}`;
+}
+async function bindEstadisticas() {
+  const p = S.periodo || rangoFechas(0);
+  const ver = async () => { try { S.estad = await api(`/estadisticas?desde=${S.periodo.desde}&hasta=${S.periodo.hasta}`); } catch (e) { toast(e.message, 5000); } render(); };
+  document.querySelectorAll('[data-per]').forEach((b) => (b.onclick = () => { S.periodo = rangoFechas(Number(b.dataset.per)); ver(); }));
+  const ok = $('#p-ok'); if (ok) ok.onclick = () => { S.periodo = { desde: $('#p-d').value, hasta: $('#p-h').value }; ver(); };
+  const c = $('#x-csv'), d = $('#x-pdf'); if (c) c.onclick = () => descargar('csv'); if (d) d.onclick = () => descargar('pdf');
+  if (!S.estad) { S.periodo = p; ver(); }
+}
 function vistaDespacho(app) {
   const admin = S.user.rol === 'admin';
   if (!S.tab) S.tab = 'nuevo';
-  const activos = S.traslados.filter((t) => ['EMITIDA', 'ACEPTADA', 'EN_TRASLADO'].includes(t.estado));
-  const tabs = [['nuevo', 'plus', 'Nuevo'], ['curso', 'bed', 'En curso'], ['equipo', 'users', 'Equipo']].concat(admin ? [['admin', 'gear', 'Admin']] : []);
-  let body = S.tab === 'nuevo' ? vistaNuevo() : S.tab === 'curso' ? vistaCurso(activos) : S.tab === 'equipo' ? vistaEquipo() : vistaAdmin();
+  const activos = S.traslados.filter((t) => ['EMITIDA', 'ACEPTADA', 'EN_TRASLADO', 'POSTERGADA'].includes(t.estado));
+  const tabs = [['nuevo', 'plus', 'Nuevo'], ['curso', 'bed', 'En curso'], ['equipo', 'users', 'Equipo']].concat(S.demo ? [] : [['estad', 'list', 'Estadísticas']]).concat(admin ? [['admin', 'gear', 'Admin']] : []);
+  let body = S.tab === 'nuevo' ? vistaNuevo() : S.tab === 'curso' ? vistaCurso(activos) : S.tab === 'equipo' ? vistaEquipo() : S.tab === 'estad' ? vistaEstadisticas() : vistaAdmin();
   app.innerHTML = `${header((S.user.rol === 'admin' ? '⚙️ ' : '☎️ ') + S.user.nombre)}
     <nav class="tabs">${tabs.map(([k, i, n]) => `<button data-t="${k}" class="${S.tab === k ? 'on' : ''}">${ICON(i)}${n}${k === 'curso' && activos.length ? `<i class="bd">${activos.length}</i>` : ''}</button>`).join('')}</nav>
     <div class="wrap wide">${body}</div>`;
   app.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => { S.tab = b.dataset.t; render(); }));
   bindMenu();
-  if (S.tab === 'nuevo') bindNuevo(); if (S.tab === 'curso') bindCurso(); if (S.tab === 'admin') bindAdmin();
+  if (S.tab === 'nuevo') bindNuevo(); if (S.tab === 'curso') bindCurso(); if (S.tab === 'admin') bindAdmin(); if (S.tab === 'estad') bindEstadisticas();
 }
 function tiles() {
   const s = S.stats; if (!s) return '';
@@ -483,43 +671,121 @@ function vistaNuevo() {
     <label>Paciente (nombre, DNI o cama)</label>
     ${F.pac ? `<div class="sel-pac"><div class="row"><b>${esc(F.pac.nombre)}</b><span class="sp"></span><button class="link" id="pac-x" style="padding:0">cambiar</button></div><div class="meta">DNI ${esc(F.pac.dni)} · ${esc(F.pac.historia || '')} · ${esc(F.pac.sector || '')} cama ${esc(F.pac.cama || '—')}</div></div>`
       : `<input id="q" autocomplete="off" placeholder="Buscar paciente…"><div id="res"></div>`}
-    <label>Retirar de</label><input id="origen" value="${esc(F.origen || (F.pac ? [F.pac.sector, F.pac.cama].filter(Boolean).join(' · ') : ''))}" placeholder="Sector / cama">
+    <label>Retirar de</label><input id="origen" value="${esc(F.origen || (F.pac ? [F.pac.sector, F.pac.cama].filter(Boolean).join(' · ') : ''))}" placeholder="Sector / cama" list="origenes-cat">
+    <datalist id="origenes-cat">${S.lugares.map((l) => `<option value="${esc(l.nombre)}">`).join('')}</datalist>
     <label>Destino</label><select id="dest"><option value="">Elegir destino…</option>${S.lugares.map((l) => `<option value="${l.id}" ${String(F.destino) === String(l.id) ? 'selected' : ''}>${esc(l.nombre)}</option>`).join('')}</select>
+    ${S.catalogos && !S.demo ? `
+    <div class="meta" style="margin:4px 0 2px">Próximos destinos (opcional, en orden)</div>
+    ${F.destinos.map((d, i) => `<div class="row" style="gap:6px;margin-bottom:4px"><span class="pill">${i + 2}. ${esc(d.nombre)}</span><span class="sp"></span><button class="link" data-destx="${i}" style="padding:0">quitar</button></div>`).join('')}
+    <div class="row" style="gap:6px"><select id="dest-extra" style="flex:1"><option value="">+ Agregar otro destino…</option>${S.lugares.map((l) => `<option value="${l.id}">${esc(l.nombre)}</option>`).join('')}</select><button class="btn ghost sm" id="dest-add">Agregar</button></div>
+    <label style="margin-top:8px"><input type="checkbox" id="ida-v" ${F.idaVuelta ? 'checked' : ''}> Es ida y vuelta (vuelve al lugar de origen)</label>
+    ${F.idaVuelta ? `<label>Lugar de origen (para el regreso)</label><select id="origen-lugar"><option value="">Elegir…</option>${S.lugares.map((l) => `<option value="${l.id}" ${String(F.origenLugar) === String(l.id) ? 'selected' : ''}>${esc(l.nombre)}</option>`).join('')}</select>` : ''}
+    ${S.catalogos.medios_transporte?.length ? `<label>Medio de transporte</label><select id="medio"><option value="">Sin especificar</option>${S.catalogos.medios_transporte.map((m) => `<option value="${m.id}" ${String(F.medio) === String(m.id) ? 'selected' : ''}>${esc(m.nombre)}</option>`).join('')}</select>` : ''}
+    ` : ''}
+    ${S.catalogos && S.catalogos.tipos_traslado ? `<label>Tipo de traslado</label><select id="tipo-t">${S.catalogos.tipos_traslado.map((x) => `<option value="${x.id}" ${String(F.tipo) === String(x.id) ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('')}</select>
+    <label>Asignar a (opcional)</label><select id="asig"><option value="">Todos los camilleros en turno</option>${turno.map((e) => `<option value="${e.id}" ${String(F.asig) === String(e.id) ? 'selected' : ''}>${esc(e.nombre)}</option>`).join('')}</select>` : ''}
     <label>Prioridad</label><div class="seg"><button data-pr="normal" class="${F.prioridad === 'normal' ? 'on' : ''}">Normal</button><button data-pr="urgente" class="${F.prioridad === 'urgente' ? 'on u' : ''}">🚨 Urgente</button></div>
     <label>Requerimientos</label><div class="chips">${REQS.map((r) => `<button class="chip ${F.req.includes(r) ? 'sel' : ''}" data-rq="${r}">${r}</button>`).join('')}</div>
+    ${S.catalogos?.accesorios?.length && !S.demo ? `<label>Accesorios y cuidados (se verifican al retirar)</label><div class="chips">${S.catalogos.accesorios.map((a) => `<button class="chip ${F.accesorios.includes(String(a.id)) ? 'sel' : ''}" data-acc="${a.id}">${esc(a.nombre)}${a.requiere_verificacion ? ' 🔒' : ''}</button>`).join('')}</div>` : ''}
     <label>Nota para el camillero</label><textarea id="nota-e" placeholder="Opcional">${esc(F.nota)}</textarea>
     <div id="err"></div><div style="height:10px"></div><button class="btn big" id="emitir">${ICON('mega')} EMITIR AVISO A CAMILLEROS</button></div></div>
-    <div><div class="card"><b>Últimos traslados</b>${S.traslados.slice(0, 6).map((t) => `<div class="team"><div style="flex:1"><b>${esc(t.paciente)}</b><div class="meta">→ ${esc(t.destino)} · ${t.camillero ? esc(t.camillero) : 'sin asignar'}</div></div><span class="pill e-${t.estado}">${ESTADO[t.estado]}</span></div>`).join('') || '<div class="meta" style="padding:10px 0">Sin movimientos hoy.</div>'}</div></div></div>`;
+    <div><div class="card"><b>Últimos traslados</b>${S.traslados.slice(0, 6).map((t) => `<div class="team"><div style="flex:1"><b>${esc(t.paciente)}</b><div class="meta">→ ${esc(t.destino)} · ${t.camillero ? esc(t.camillero) : 'sin asignar'}</div></div><span class="pill e-${t.estado}">${t.fase ? FASE[t.fase] : ESTADO[t.estado]}</span></div>`).join('') || '<div class="meta" style="padding:10px 0">Sin movimientos hoy.</div>'}</div></div></div>`;
 }
 function bindNuevo() {
   const F = S.form;
-  const q = $('#q'); let tm;
-  if (q) q.oninput = () => { clearTimeout(tm); tm = setTimeout(async () => {
+  const q = $('#q'); let tm, busqId = 0;
+  if (q) q.oninput = () => { clearTimeout(tm); const yo = ++busqId; tm = setTimeout(async () => {
     if (q.value.trim().length < 2) return ($('#res').innerHTML = '');
     const r = await api('/pacientes?q=' + encodeURIComponent(q.value.trim())).catch(() => []);
+    if (yo !== busqId) return; // llegó una búsqueda más nueva mientras esperábamos esta: no pisarla
     $('#res').innerHTML = r.map((p) => `<button class="pick" data-p='${esc(JSON.stringify(p))}'><b>${esc(p.nombre)}</b><div class="meta">DNI ${esc(p.dni)} · ${esc(p.sector || '')} cama ${esc(p.cama || '—')}</div></button>`).join('') || '<div class="hint">Sin resultados</div>';
-    document.querySelectorAll('.pick').forEach((b) => (b.onclick = () => { F.pac = JSON.parse(b.dataset.p); F.origen = ''; if (F.pac.oxigeno && !F.req.includes('Oxígeno')) F.req.push('Oxígeno'); if (F.pac.aislamiento && !F.req.includes('Aislamiento')) F.req.push('Aislamiento'); render(); }));
+    document.querySelectorAll('.pick').forEach((b) => (b.onclick = () => {
+      F.pac = JSON.parse(b.dataset.p); F.origen = '';
+      // Al cambiar de paciente se reinician los requerimientos propios del anterior (no los que haya tildado el conmutador a mano);
+      // los del nuevo paciente se agregan solos, igual que antes.
+      F.req = F.req.filter((r) => r !== 'Oxígeno' && r !== 'Aislamiento');
+      if (F.pac.oxigeno) F.req.push('Oxígeno'); if (F.pac.aislamiento) F.req.push('Aislamiento');
+      render();
+    }));
   }, 250); };
   const x = $('#pac-x'); if (x) x.onclick = () => { F.pac = null; render(); };
-  const keep = () => { F.origen = $('#origen').value; F.destino = $('#dest').value; F.nota = $('#nota-e').value; };
+  const keep = () => {
+    const tt = $('#tipo-t'), as = $('#asig'), iv = $('#ida-v'), ol = $('#origen-lugar'), md = $('#medio');
+    if (tt) F.tipo = tt.value; if (as) F.asig = as.value;
+    F.origen = $('#origen').value; F.destino = $('#dest').value; F.nota = $('#nota-e').value;
+    if (iv) F.idaVuelta = iv.checked; if (ol) F.origenLugar = ol.value; if (md) F.medio = md.value;
+  };
   document.querySelectorAll('[data-pr]').forEach((b) => (b.onclick = () => { keep(); F.prioridad = b.dataset.pr; render(); }));
   document.querySelectorAll('[data-rq]').forEach((b) => (b.onclick = () => { keep(); const r = b.dataset.rq; F.req = F.req.includes(r) ? F.req.filter((y) => y !== r) : [...F.req, r]; render(); }));
+  document.querySelectorAll('[data-acc]').forEach((b) => (b.onclick = () => { keep(); const a = b.dataset.acc; F.accesorios = F.accesorios.includes(a) ? F.accesorios.filter((y) => y !== a) : [...F.accesorios, a]; render(); }));
+  document.querySelectorAll('[data-destx]').forEach((b) => (b.onclick = () => { keep(); F.destinos.splice(Number(b.dataset.destx), 1); render(); }));
+  const da = $('#dest-add'); if (da) da.onclick = () => {
+    keep(); const sel = $('#dest-extra'), id = sel.value; if (!id) return;
+    const l = S.lugares.find((x) => String(x.id) === id); if (!l) return;
+    F.destinos = [...F.destinos, { id: l.id, nombre: l.nombre }]; render();
+  };
+  const iv = $('#ida-v'); if (iv) iv.onchange = () => { keep(); render(); };
   $('#emitir').onclick = async () => {
     keep(); if (!F.pac) return ($('#err').innerHTML = '<div class="err">Elegí un paciente</div>'); if (!F.destino) return ($('#err').innerHTML = '<div class="err">Elegí el destino</div>');
-    try { const nt = await api('/traslados', 'POST', { paciente_id: F.pac.id, destino_id: Number(F.destino), prioridad: F.prioridad, requisitos: F.req.join(', '), nota: F.nota, origen: F.origen });
-      if (S.demo && !S.embed) Demo.lucia(nt); S.form = { pac: null, destino: '', prioridad: 'normal', req: [], nota: '', origen: '' }; toast('Aviso enviado a los camilleros en turno ✔'); S.tab = 'curso'; await cargar(); }
-    catch (e) { $('#err').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+    if (F.idaVuelta && !F.origenLugar) return ($('#err').innerHTML = '<div class="err">Para ida y vuelta, elegí el lugar de origen</div>');
+    const destinos = [Number(F.destino), ...F.destinos.map((d) => Number(d.id))];
+    try {
+      const nt = await api('/traslados', 'POST', {
+        paciente_id: F.pac.id, destinos, prioridad: F.prioridad, requisitos: F.req.join(', '), nota: F.nota, origen: F.origen,
+        ...(F.tipo ? { tipo_traslado_id: Number(F.tipo) } : {}), ...(F.asig ? { asignado_a: Number(F.asig) } : {}),
+        ...(F.idaVuelta ? { ida_y_vuelta: true, origen_lugar_id: Number(F.origenLugar) } : F.origenLugar ? { origen_lugar_id: Number(F.origenLugar) } : {}),
+        ...(F.medio ? { medio_transporte_id: Number(F.medio) } : {}), ...(F.accesorios.length ? { accesorios: F.accesorios.map(Number) } : {}),
+      });
+      if (S.demo && !S.embed) Demo.lucia(nt);
+      S.form = { pac: null, destino: '', destinos: [], idaVuelta: false, origenLugar: '', medio: '', accesorios: [], prioridad: 'normal', req: [], nota: '', origen: '', tipo: '', asig: '' };
+      toast('Aviso enviado a los camilleros en turno ✔'); S.tab = 'curso'; await cargar();
+    } catch (e) { $('#err').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
   };
 }
+const FILTROS = [['todos', 'Todos'], ['pend', 'Pendientes'], ['marcha', 'En marcha'], ['alerta', '⚠ Demorados'], ['post', 'Postergados'], ['fin', 'Finalizados']];
+const enFiltro = (t, f) => ({ todos: ['EMITIDA', 'ACEPTADA', 'EN_TRASLADO', 'POSTERGADA'].includes(t.estado), pend: ['PENDIENTE', 'ASIGNADO'].includes(t.fase) || t.estado === 'EMITIDA',
+  marcha: ['ACEPTADA', 'EN_TRASLADO'].includes(t.estado), alerta: !!t.alerta_demora || ['DEMORADO', 'PAUSADO'].includes(t.fase), post: t.estado === 'POSTERGADA', fin: ['COMPLETADA', 'CANCELADA'].includes(t.estado) }[f]);
+const minutos = (seg) => (seg == null ? '–' : seg < 60 ? '<1 min' : Math.round(seg / 60) + ' min');
+function accionesCurso(t) {
+  const B = (k, txt, cls = 'ghost') => `<button class="btn sm ${cls}" data-${k}="${t.id}">${txt}</button>`;
+  let a = B('ev', 'Detalle'); if (!S.demo && (t.camillero_id || t.asignado_a)) a += B('mg', 'Mensaje');
+  if (t.fase) {
+    if (['PENDIENTE', 'ASIGNADO'].includes(t.fase)) a += B('as', t.fase === 'ASIGNADO' ? 'Cambiar asignación' : 'Asignar') + B('po', 'Postergar');
+    if (['ACEPTADO', 'EN_CAMINO_ORIGEN', 'ORIGEN_VERIFICADO'].includes(t.fase)) a += B('ra', 'Reasignar');
+    if (t.fase === 'POSTERGADO') a += B('re', 'Reactivar', '');
+  }
+  if (['EMITIDA', 'ACEPTADA', 'POSTERGADA'].includes(t.estado) && !(t.fase && ['PACIENTE_VERIFICADO'].includes(t.fase) && false)) a += B('cn', 'Cancelar', 'red');
+  if (t.estado === 'EN_TRASLADO') a += t.cancelacion_resuelta_en ? B('cc', 'Confirmar recepción', 'red') : t.cancelacion_solicitada_en ? '<span class="meta">Cancelación solicitada…</span>' : B('sc', 'Solicitar cancelación', 'red');
+  return a;
+}
 function vistaCurso(activos) {
-  const fin = S.traslados.filter((t) => ['COMPLETADA', 'CANCELADA'].includes(t.estado));
-  const tarj = (t) => cardTraslado(t, { extra: `<div class="row" style="margin-top:8px"><span class="meta">${t.camillero ? '' : '<b style="color:#8a5a00">${AV()} Esperando camillero…</b>'}${t.aceptado_en ? 'Aceptó ' + hora(t.aceptado_en) : ''}</span><span class="sp"></span>
-    <button class="btn sm ghost" data-ev="${t.id}">Detalle</button>${['EMITIDA', 'ACEPTADA', 'EN_TRASLADO'].includes(t.estado) ? `<button class="btn sm red" data-cn="${t.id}">Cancelar</button>` : ''}</div>` });
-  return `${tiles()}<h3 style="margin:4px 0 10px">En curso (${activos.length})</h3><div class="grid2"><div>${activos.filter((_, i) => i % 2 === 0).map(tarj).join('')}</div><div>${activos.filter((_, i) => i % 2).map(tarj).join('')}</div></div>
-    ${activos.length ? '' : `<div class="empty">${bigIco('coffee')}No hay traslados en curso.</div>`}
-    <h3 style="margin:14px 0 10px">Finalizados hoy (${fin.length})</h3><div class="grid2"><div>${fin.slice(0, 20).map(tarj).join('')}</div></div>`;
+  const f = S.filtro || 'todos';
+  const lista = S.traslados.filter((t) => enFiltro(t, f)).sort((x, y) => (y.alerta_demora ? 1 : 0) - (x.alerta_demora ? 1 : 0) || (y.prioridad === 'urgente') - (x.prioridad === 'urgente'));
+  const cuenta = (k) => S.traslados.filter((t) => enFiltro(t, k)).length;
+  const tarj = (t) => cardTraslado(t, { extra: `${t.alerta_demora ? '<div class="err" style="margin:8px 0">⚠ Lleva demasiado tiempo en este estado</div>' : ''}${t.pausa_activa ? `<div class="meta">⏸ ${esc(t.pausa_activa.motivo)}</div>` : ''}${t.postergado_motivo ? `<div class="meta">Postergado: ${esc(t.postergado_motivo)}</div>` : ''}
+    <div class="meta">${t.camillero ? '' : t.asignado_a ? 'Asignado, esperando aceptación' : ['EMITIDA'].includes(t.estado) ? 'Esperando camillero…' : ''}${t.aceptado_en ? 'Aceptó ' + hora(t.aceptado_en) : ''}${t.total_seg != null ? ' · ' + minutos(t.total_seg) + ' en total' : ''}${t.espera_seg ? ' · ' + minutos(t.espera_seg) + ' de espera' : ''}</div>
+    <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px">${accionesCurso(t)}</div>` });
+  return `${tiles()}<div class="chips" id="filtros">${FILTROS.map(([k, n]) => `<button class="chip ${f === k ? 'sel on' : ''}" data-f="${k}">${n} (${cuenta(k)})</button>`).join('')}</div>
+    <div class="grid2"><div>${lista.filter((_, i) => i % 2 === 0).map(tarj).join('')}</div><div>${lista.filter((_, i) => i % 2).map(tarj).join('')}</div></div>
+    ${lista.length ? '' : `<div class="empty">${bigIco('coffee')}No hay traslados en esta vista.</div>`}`;
+}
+function elegirCamillero(titulo, ayuda, alElegir, quitar) {
+  const turno = S.equipo.filter((e) => e.en_turno);
+  modal(`<h3>${titulo}</h3><p class="hint">${ayuda}</p>${turno.map((e) => `<button class="btn ghost" data-cam="${e.id}" style="margin-bottom:8px">${esc(e.nombre)} <small>· ${e.ocupado ? 'en traslado' : 'disponible'}</small></button>`).join('') || '<div class="meta">No hay camilleros en turno.</div>'}${quitar ? '<button class="link" id="cam-q" style="width:100%">Quitar asignación (queda para todos)</button>' : ''}`, () => {
+    document.querySelectorAll('[data-cam]').forEach((b) => (b.onclick = () => { cerrarModal(); alElegir(Number(b.dataset.cam)); }));
+    const q = $('#cam-q'); if (q) q.onclick = () => { cerrarModal(); alElegir(null); }; });
 }
 function bindCurso() {
+  document.querySelectorAll('[data-mg]').forEach((b) => (b.onclick = () => { const t = S.traslados.find((x) => x.id == b.dataset.mg); abrirMensajes(t.id, t.camillero_id || t.asignado_a, t.camillero); }));
+  document.querySelectorAll('[data-f]').forEach((b) => (b.onclick = () => { S.filtro = b.dataset.f; render(); }));
+  document.querySelectorAll('[data-as]').forEach((b) => (b.onclick = () => elegirCamillero('Asignar traslado', 'Solo ese camillero lo verá como suyo hasta que lo acepte.', (id) => accion(`/traslados/${b.dataset.as}/asignar`, { camillero_id: id }), true)));
+  document.querySelectorAll('[data-ra]').forEach((b) => (b.onclick = () => elegirCamillero('Reasignar traslado', 'El camillero actual aún no tiene al paciente: el traslado vuelve a quedar asignado al nuevo camillero.', (id) => id && accion(`/traslados/${b.dataset.ra}/reasignar`, { camillero_id: id }))));
+  document.querySelectorAll('[data-re]').forEach((b) => (b.onclick = () => accion(`/traslados/${b.dataset.re}/reactivar`, {})));
+  document.querySelectorAll('[data-po]').forEach((b) => (b.onclick = () => modal(`<h3>Postergar traslado</h3><p class="hint">Sale de la lista de los camilleros hasta que lo reactives.</p><label>Motivo</label><input id="mot" maxlength="200" placeholder="Ej.: paciente en estudio"><div style="height:12px"></div><button class="btn" id="cok">Postergar</button>`, () => {
+    $('#cok').onclick = () => { const m = $('#mot').value; cerrarModal(); accion(`/traslados/${b.dataset.po}/postergar`, { motivo: m }); }; })));
+  document.querySelectorAll('[data-sc]').forEach((b) => (b.onclick = () => modal(`<h3>Solicitar cancelación</h3><p class="hint">El paciente ya fue retirado. El camillero deberá confirmar dónde lo dejó y vos confirmás la recepción.</p><label>Motivo</label><input id="mot" placeholder="Ej.: estudio suspendido"><div style="height:12px"></div><button class="btn red" id="cok">Solicitar</button>`, () => {
+    $('#cok').onclick = () => { const m = $('#mot').value; cerrarModal(); accion(`/traslados/${b.dataset.sc}/solicitar-cancelacion`, { motivo: m }); }; })));
+  document.querySelectorAll('[data-cc]').forEach((b) => (b.onclick = () => accion(`/traslados/${b.dataset.cc}/confirmar-cancelacion`, {})));
   document.querySelectorAll('[data-cn]').forEach((b) => (b.onclick = () => modal(`<h3>Cancelar traslado</h3><label>Motivo</label><input id="mot" placeholder="Ej.: estudio suspendido"><div style="height:12px"></div><button class="btn red" id="cok">Cancelar traslado</button>`, () => {
     $('#cok').onclick = () => { const m = $('#mot').value; cerrarModal(); accion(`/traslados/${b.dataset.cn}/cancelar`, { motivo: m }); }; })));
   document.querySelectorAll('[data-ev]').forEach((b) => (b.onclick = async () => {
@@ -528,18 +794,31 @@ function bindCurso() {
   }));
 }
 function vistaEquipo() {
-  return `${tiles()}<div class="card"><b>Camilleros</b>${S.equipo.map((e) => `<div class="team"><div class="av">${esc(e.nombre.split(' ').map((x) => x[0]).slice(0, 2).join(''))}</div><div style="flex:1"><b>${esc(e.nombre)}</b></div>
-    <span class="meta"><i class="dot" style="background:${!e.en_turno ? '#aab6bf' : e.ocupado ? 'var(--amber)' : 'var(--green)'}"></i>${!e.en_turno ? 'Fuera de turno' : e.ocupado ? 'En traslado' : 'Disponible'}</span></div>`).join('') || '<div class="meta">Sin camilleros cargados.</div>'}</div>`;
+  return `${tiles()}<div class="card"><b>Camilleros</b>${S.equipo.map((e) => {
+    const incidencia = e.en_turno && !e.conectado; // de turno pero sin conexión: posible incidencia
+    const color = !e.en_turno ? '#aab6bf' : incidencia ? 'var(--red)' : e.ocupado ? 'var(--amber)' : 'var(--green)';
+    const txt = !e.en_turno ? 'Fuera de turno' : incidencia ? '⚠ Sin conexión' : e.ocupado ? 'En traslado' : 'Disponible';
+    return `<div class="team"><div class="av">${esc(e.nombre.split(' ').map((x) => x[0]).slice(0, 2).join(''))}</div><div style="flex:1"><b>${esc(e.nombre)}</b></div>
+    <span class="meta"><i class="dot" style="background:${color}"></i>${txt}</span></div>`;
+  }).join('') || '<div class="meta">Sin camilleros cargados.</div>'}</div>`;
 }
 
 /* ----- Admin ----- */
 function vistaAdmin() {
-  const sub = [['usuarios', 'Usuarios'], ['lugares', 'Destinos y QR'], ['pacientes', 'Pacientes']];
+  const sub = [['usuarios', 'Usuarios'], ['lugares', 'Destinos y QR'], ['pacientes', 'Pacientes']].concat(S.demo ? [] : [['integ', 'Integración']]);
   return `<div class="seg" style="margin-bottom:12px">${sub.map(([k, n]) => `<button data-ad="${k}" class="${S.admin === k ? 'on' : ''}">${n}</button>`).join('')}</div><div id="adm">Cargando…</div>`;
 }
 async function bindAdmin() {
   document.querySelectorAll('[data-ad]').forEach((b) => (b.onclick = () => { S.admin = b.dataset.ad; render(); }));
   const box = $('#adm');
+  if (S.admin === 'integ') {
+    const e = await api('/integracion/estado').catch(() => null);
+    const f = (x) => (x ? new Date(x).toLocaleString('es-AR') : '—');
+    box.innerHTML = e ? `<div class="card"><b>Integración hospitalaria</b><div class="hint">Modo: <b>${esc(e.modo.toUpperCase())}</b> · ${e.habilitado ? '<b style="color:var(--green)">habilitada</b>' : '<b>deshabilitada</b>'}</div>
+      ${e.habilitado ? `<div class="meta">Origen: ${esc(e.url)}</div><div class="meta">Último intento: ${f(e.ultimo_intento)} · último correcto: ${f(e.ultimo_ok)}</div><div class="meta">Importados ${e.importados} · descartados ${e.descartados}</div>${e.ultimo_error ? `<div class="err">${esc(e.ultimo_error)}</div>` : ''}<div style="height:10px"></div><button class="btn" id="sync">Sincronizar ahora</button>` : `<div class="meta">${esc(e.motivo)}</div>`}</div>` : '<div class="err">No se pudo leer el estado</div>';
+    const b = $('#sync'); if (b) b.onclick = async () => { try { await api('/integracion/sincronizar', 'POST'); toast('Sincronizado ✔'); } catch (x) { toast(x.message, 6000); } render(); };
+    return;
+  }
   if (S.admin === 'usuarios') {
     const us = await api('/usuarios');
     box.innerHTML = `<div class="card"><table><tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th></th></tr>${us.map((u) => `<tr><td>${esc(u.nombre)}</td><td>${esc(u.usuario)}</td><td>${u.rol}</td><td style="text-align:right"><button class="chip" data-pin="${u.id}">PIN</button> <button class="chip" data-act="${u.id}|${u.activo ? 0 : 1}">${u.activo ? 'Desactivar' : 'Activar'}</button></td></tr>`).join('')}</table></div>
@@ -580,15 +859,21 @@ const Upd = {
   omitida: 0, abierta: false,
   async check() {
     if (!NATIVE || S.demo || S.perm || this.abierta) return;
+    if (S.user && miActivo()) return; // no interrumpir un traslado activo con el aviso de actualización
     try {
       const P = plug('ApkUpdater');
       const cur = (await P.getVersion()).code;
-      const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' } });
+      // La v2 se publica como pre-lanzamiento "v2-N" (N = número de compilación = versionCode).
+      // No usa /releases/latest para no mezclarse con la v1 (apk-N), que sigue con su propio aviso.
+      const r = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=30`, { headers: { Accept: 'application/vnd.github+json' } });
       if (!r.ok) return;
-      const j = await r.json();
-      const a = (j.assets || []).find((x) => /\.apk$/i.test(x.name));
-      const code = parseInt(String(j.tag_name || '').replace(/\D/g, ''), 10);
-      if (!a || !code) return;
+      let j = null, code = 0;
+      for (const x of await r.json()) {
+        const m = /^v2-(\d+)$/.exec(x.tag_name || ''); const n = m ? parseInt(m[1], 10) : 0;
+        if (n > code && !x.draft && (x.assets || []).some((q) => /\.apk$/i.test(q.name))) { j = x; code = n; }
+      }
+      if (!j) return;
+      const a = j.assets.find((x) => /\.apk$/i.test(x.name));
       const v = { code, version: j.name || j.tag_name, size: a.size, url: a.browser_download_url };
       if (v.code > cur && v.code !== this.omitida) this.mostrar(v);
     } catch { /* sin conexión o repo sin release: se reintenta luego */ }
@@ -612,6 +897,7 @@ const Upd = {
       else say('Abriendo el instalador de Android…');
     };
     go.onclick = async () => {
+      if (S.user && miActivo()) { say('Tenés un traslado activo: terminalo antes de actualizar.'); return; }
       go.disabled = true;
       try {
         if (!bajado) {
@@ -635,8 +921,9 @@ setInterval(() => { if (S.user && !document.querySelector('.modal-bg')) cargar()
   const q = new URLSearchParams(location.search);
   S.embed = q.get('embed') === '1';
   if (q.get('demo')) { await iniciarDemo(q.get('demo'), { keep: q.get('keep') === '1', nobots: S.embed }); render(); return; }
+  if (!S.demo) S.token = await Sesion.cargar();
   if (S.token && (!NATIVE || S.server)) {
-    try { S.user = await api('/me'); await iniciarSesion(); } catch { S.token = null; }
+    try { S.user = await api('/me'); await iniciarSesion(); } catch { S.token = null; Sesion.borrar(); }
   }
   if (!S.token && !LS.get('cj_intro')) S.intro = true;
   if (NATIVE && !LS.get('cj_perm')) S.perm = true;

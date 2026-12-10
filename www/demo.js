@@ -41,8 +41,9 @@ const Demo = (() => {
   const ev = (id, u, tipo, detalle) => st.eventos.push({ id: st.eventos.length + 1, traslado_id: id, ts: now(), usuario: u, tipo, detalle: detalle || null });
   const emit = (tipo, traslado, extra = {}) => { const m = { tipo, traslado: traslado ? full(traslado) : null, ...extra };
     bc && bc.postMessage(m); listener && setTimeout(() => listener(m), 30); };
-  const pacPorCodigo = (c) => { const raw = norm(c); const toks = [raw, raw.replace(/\D/g, ''), ...raw.split(/[^A-Z0-9-]+/)].filter(Boolean);
-    for (const t of toks) { const p = st.pacientes.find((x) => norm(x.pulsera) === t || x.dni === t || norm(x.historia) === t); if (p) return p; } return null; };
+  // Igual que el servidor v2: coincidencia exacta con la pulsera ("<pulsera>" o "PAC:<pulsera>"); sin fragmentos, DNI ni historia.
+  const pacPorCodigo = (c) => { let raw = norm(c); if (raw.startsWith('PAC:')) raw = raw.slice(4); if (!raw || !/^[A-Z0-9:_.\-]+$/.test(raw)) return null;
+    const f = st.pacientes.filter((x) => norm(x.pulsera) === raw); return f.length === 1 ? f[0] : null; };
   const activos = ['EMITIDA', 'ACEPTADA', 'EN_TRASLADO'];
 
   async function api(path, method, body, token) {
@@ -80,7 +81,7 @@ const Demo = (() => {
         requisitos: body.requisitos || '', nota_emision: body.nota || '', estado: 'EMITIDA', emitido_por: me.id, emitido_en: now(), camillero_id: null, aceptado_en: null, retirado_en: null, completado_en: null, nota_final: '' };
       st.traslados.push(t); ev(t.id, me.nombre, 'EMITIDA', body.nota); save(); emit('nueva', t); return full(t);
     }
-    const mt = m(/^\/traslados\/(\d+)\/(\w+)$/);
+    const mt = m(/^\/traslados\/(\d+)\/([\w-]+)$/);
     if (mt) {
       const t = st.traslados.find((x) => x.id === Number(mt[1])); const a = mt[2]; if (!t) err('No existe', 404);
       if (a === 'eventos') return st.eventos.filter((e) => e.traslado_id === t.id);
@@ -92,14 +93,26 @@ const Demo = (() => {
       } else if (a === 'liberar') { if (t.camillero_id !== me.id || t.estado !== 'ACEPTADA') err('No se puede devolver'); t.estado = 'EMITIDA'; t.camillero_id = null; t.aceptado_en = null; ev(t.id, me.nombre, 'DEVUELTA'); save(); emit('nueva', t, { devuelta: true }); return full(t); }
       else if (a === 'retirar') {
         if (t.camillero_id !== me.id || t.estado !== 'ACEPTADA') err('Traslado no disponible para retirar');
-        const pa = pacPorCodigo(body.codigo); if (!pa) err('Pulsera no reconocida. Probá de nuevo o ingresá el DNI.', 404);
-        if (pa.id !== t.paciente_id) err(`⚠ PACIENTE INCORRECTO: la pulsera es de ${pa.nombre}. No lo retires.`);
+        const pa = pacPorCodigo(body.codigo); if (!pa) err('Pulsera no reconocida. Probá de nuevo.', 404);
+        if (pa.id !== t.paciente_id) err('⚠ PACIENTE INCORRECTO: la pulsera no corresponde al paciente de esta orden. No lo retires.');
         t.estado = 'EN_TRASLADO'; t.retirado_en = now(); ev(t.id, me.nombre, 'PACIENTE_VERIFICADO');
       } else if (a === 'completar') {
         if (t.camillero_id !== me.id || t.estado !== 'EN_TRASLADO') err('Traslado no está en curso');
         const l = st.lugares.find((x) => x.id === t.destino_id); if (norm(body.codigo) !== norm(l.codigo)) err(`⚠ QR de otro lugar. El destino es "${l.nombre}".`);
         t.estado = 'COMPLETADA'; t.completado_en = now(); t.nota_final = String(body.nota || '').slice(0, 500); ev(t.id, me.nombre, 'COMPLETADA', body.nota);
-      } else if (a === 'cancelar') { t.estado = 'CANCELADA'; ev(t.id, me.nombre, 'CANCELADA', body.motivo); save(); emit('actualizada', t, { cancelada: true }); return full(t); }
+      } else if (a === 'cancelar') {
+        if (t.estado === 'EN_TRASLADO') err('El paciente ya fue retirado: usá "Solicitar cancelación" para que el camillero confirme la entrega.');
+        t.estado = 'CANCELADA'; ev(t.id, me.nombre, 'CANCELADA', body.motivo); save(); emit('actualizada', t, { cancelada: true }); return full(t); }
+      else if (a === 'solicitar-cancelacion') {
+        if (t.estado !== 'EN_TRASLADO') err('Solo aplica a traslados con el paciente ya retirado');
+        t.cancelacion_solicitada_en = now(); t.motivo_cancelacion = body.motivo || ''; ev(t.id, me.nombre, 'CANCELACION_SOLICITADA', body.motivo); save(); emit('actualizada', t, { cancelacion_solicitada: true }); return full(t); }
+      else if (a === 'resolver-cancelacion') {
+        if (t.camillero_id !== me.id || t.estado !== 'EN_TRASLADO' || !t.cancelacion_solicitada_en) err('No hay una cancelación pendiente en tu traslado');
+        if (String(body.nota || '').trim().length < 5) err('Indicá dónde y a quién quedó entregado el paciente', 400);
+        t.cancelacion_resuelta_en = now(); t.nota_final = body.nota; ev(t.id, me.nombre, 'ENTREGA_CONFIRMADA_POR_CAMILLERO', body.nota); save(); emit('actualizada', t); return full(t); }
+      else if (a === 'confirmar-cancelacion') {
+        if (t.estado !== 'EN_TRASLADO' || !t.cancelacion_resuelta_en) err('El camillero todavía no confirmó la entrega');
+        t.estado = 'CANCELADA'; ev(t.id, me.nombre, 'CANCELADA_CONFIRMADA', t.motivo_cancelacion); save(); emit('actualizada', t, { cancelada: true }); return full(t); }
       else err('Acción desconocida', 404);
       save(); emit('actualizada', t); return full(t);
     }

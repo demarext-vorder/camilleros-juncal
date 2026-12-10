@@ -34,9 +34,17 @@ public class AlertaPlugin extends Plugin {
     @PluginMethod
     public void detener(PluginCall call) {
         Context c = getContext();
-        c.getSharedPreferences(AlertaService.PREFS, Context.MODE_PRIVATE).edit().clear().apply();
+        try { Seguro.prefs(c).edit().remove("svc_url").remove("svc_token").apply(); } catch (Exception ignored) { }
         c.stopService(new Intent(c, AlertaService.class));
         call.resolve();
+    }
+
+    /** Token de FCM guardado por PushService (null si Firebase no está configurado en esta compilación). */
+    @PluginMethod
+    public void tokenPush(PluginCall call) {
+        com.getcapacitor.JSObject r = new com.getcapacitor.JSObject();
+        try { r.put("token", Seguro.prefs(getContext()).getString("fcm_token", null)); } catch (Exception e) { r.put("token", (String) null); }
+        call.resolve(r);
     }
 
     @PluginMethod

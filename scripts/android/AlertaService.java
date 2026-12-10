@@ -24,7 +24,12 @@ import androidx.core.app.NotificationCompat;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import okhttp3.Call;
+import okhttp3.Callback;
+import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
+import okhttp3.RequestBody;
+import java.io.IOException;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.WebSocket;
@@ -55,9 +60,10 @@ public class AlertaService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         instancia = this;
-        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        SharedPreferences p;
+        try { p = Seguro.prefs(this); } catch (Exception e) { stopSelf(); return START_NOT_STICKY; }
         if (intent != null && intent.getStringExtra("url") != null) {
-            p.edit().putString("url", intent.getStringExtra("url")).putString("token", intent.getStringExtra("token")).apply();
+            p.edit().putString("svc_url", intent.getStringExtra("url")).putString("svc_token", intent.getStringExtra("token")).apply();
         }
         crearCanales();
         Notification n = new NotificationCompat.Builder(this, CH_SVC)
@@ -73,7 +79,7 @@ public class AlertaService extends Service {
             wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "camilleros:ws");
             wl.acquire();
         }
-        boolean tieneDatos = p.getString("url", null) != null && p.getString("token", null) != null;
+        boolean tieneDatos = p.getString("svc_url", null) != null && p.getString("svc_token", null) != null;
         if (!activo && tieneDatos) { activo = true; conectar(); }
         if (intent != null && intent.hasExtra("prueba_seg")) {
             final int seg = intent.getIntExtra("prueba_seg", 10);
@@ -100,7 +106,7 @@ public class AlertaService extends Service {
         a.setDescription("Aviso del conmutador con sonido de alarma");
         a.enableVibration(true);
         a.setVibrationPattern(new long[]{0, 600, 300, 600});
-        a.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        a.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
         a.setSound(null, null);
         a.setBypassDnd(true);
         nm.createNotificationChannel(a);
@@ -108,15 +114,37 @@ public class AlertaService extends Service {
 
     private void conectar() {
         if (!activo) return;
-        SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-        String url = p.getString("url", null), token = p.getString("token", null);
+        final String url, token;
+        try {
+            SharedPreferences p = Seguro.prefs(this);
+            url = p.getString("svc_url", null); token = p.getString("svc_token", null);
+        } catch (Exception e) { stopSelf(); return; }
         if (url == null || token == null) { stopSelf(); return; }
         if (cliente == null) cliente = new OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build();
-        String base = url.replaceAll("/+$", "").replaceFirst("^http", "ws");
-        Request r = new Request.Builder().url(base + "/ws?token=" + token).build();
+        final String base = url.replaceAll("/+$", "");
+        // 1) ticket de un solo uso por HTTP(S) con el token en la cabecera; 2) el token nunca viaja en la URL del WebSocket
+        Request rt = new Request.Builder().url(base + "/api/ws-ticket")
+            .header("Authorization", "Bearer " + token)
+            .post(RequestBody.create("{}".getBytes(), MediaType.parse("application/json"))).build();
+        cliente.newCall(rt).enqueue(new Callback() {
+            @Override public void onFailure(Call c, IOException e) { h.post(() -> reintentar(0)); }
+            @Override public void onResponse(Call c, Response resp) {
+                try (Response r = resp) {
+                    if (r.code() == 401 || r.code() == 403) { h.post(() -> reintentar(401)); return; }
+                    if (!r.isSuccessful() || r.body() == null) { h.post(() -> reintentar(0)); return; }
+                    final String ticket = new JSONObject(r.body().string()).getString("ticket");
+                    h.post(() -> abrirWs(base, ticket));
+                } catch (Exception e) { h.post(() -> reintentar(0)); }
+            }
+        });
+    }
+
+    private void abrirWs(String base, final String ticket) {
+        if (!activo) return;
+        Request r = new Request.Builder().url(base.replaceFirst("^http", "ws") + "/ws").build();
         ws = cliente.newWebSocket(r, new WebSocketListener() {
-            @Override public void onOpen(WebSocket w, Response resp) { espera = 2000; }
-            @Override public void onMessage(WebSocket w, String text) { h.post(() -> mensaje(text)); }
+            @Override public void onOpen(WebSocket w, Response resp) { w.send("{\"tipo\":\"auth\",\"ticket\":\"" + ticket + "\"}"); }
+            @Override public void onMessage(WebSocket w, String text) { h.post(() -> { if (text.contains("\"listo\"")) espera = 2000; else mensaje(text); }); }
             @Override public void onClosed(WebSocket w, int code, String reason) { h.post(() -> reintentar(code)); }
             @Override public void onFailure(WebSocket w, Throwable t, Response resp) { h.post(() -> reintentar(resp != null ? resp.code() : 0)); }
         });
@@ -124,7 +152,7 @@ public class AlertaService extends Service {
 
     private void reintentar(int code) {
         if (!activo) return;
-        if (code == 4001 || code == 401) { stopSelf(); return; } // sesión vencida
+        if (code == 4001 || code == 4003 || code == 401) { stopSelf(); return; } // sesión vencida o revocada
         h.postDelayed(this::conectar, espera);
         espera = Math.min(espera * 2, 30000);
     }
@@ -150,11 +178,16 @@ public class AlertaService extends Service {
         String titulo = (urgente ? "URGENTE · " : "") + "Nuevo traslado";
         String cuerpo = t.optString("paciente") + " → " + t.optString("destino");
         PendingIntent pi = abrirApp();
+        // Con el teléfono bloqueado solo se ve un aviso genérico; el detalle aparece al desbloquear.
+        Notification publica = new NotificationCompat.Builder(this, CH_AL)
+            .setSmallIcon(R.drawable.ic_stat_camilleros)
+            .setContentTitle(urgente ? "Traslado URGENTE" : "Nuevo traslado")
+            .setContentText("Desbloqueá el teléfono para ver los datos").build();
         Notification n = new NotificationCompat.Builder(this, CH_AL)
             .setSmallIcon(R.drawable.ic_stat_camilleros)
             .setContentTitle(titulo).setContentText(cuerpo)
             .setCategory(NotificationCompat.CATEGORY_ALARM).setPriority(NotificationCompat.PRIORITY_MAX)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(publica)
             .setContentIntent(pi).setFullScreenIntent(pi, true).setAutoCancel(true)
             .setTimeoutAfter(120000).build();
         getSystemService(NotificationManager.class).notify(ID_AL, n);
