@@ -14,4 +14,8 @@
   - El conmutador ve ahora cuándo un camillero de turno perdió la conexión.
   - Importación de pacientes centralizada en un único punto (`upsertPacientes`): la misma protección de identidad (no pisar la pulsera de un paciente con traslado activo, descartar pulseras duplicadas del mismo lote, no borrar datos por una actualización parcial) corre ahora para el adaptador hospitalario, la importación CSV/JSON y la integración con Ingresos por igual.
   - Limpieza: se quitaron del repositorio dos archivos `.bak` de prueba generados por error al respaldar una base en memoria (estaban vacíos); corregido el respaldo para que una base en memoria no vuelva a crear archivos sueltos; `.gitignore` ampliado para excluir bases de datos, respaldos y credenciales.
-- La v1 permanece en `main`, sin cambios; la fusión de `feature/camilleros-v2` a `main` no pudo completarse en esta sesión por un permiso del entorno (ver informe).
+- **Fase 10.2:**
+  - **Corrección real de un bug de respaldos:** pedir dos respaldos dentro del mismo minuto devolvía en silencio el archivo viejo, sin los datos nuevos (lo encontró una prueba de restauración real, no una revisión de código). Ahora cada respaldo tiene nombre único garantizado y el orden alfabético de los archivos coincide con el orden real en que se crearon, así la rotación (`BACKUP_KEEP`) borra siempre los más viejos.
+  - Se probó de punta a punta, contra una base real: crear respaldos, rotarlos, "romper" la base activa, restaurar con `restaurar.js` tal como lo haría un operador, y confirmar que el dato sigue ahí después de reiniciar el servidor.
+  - Pull Request #1 abierto (`feature/camilleros-v2` → `main`) con los respaldos correspondientes ya creados.
+- La v1 permanece en `main`, sin cambios; la fusión final queda para que la apruebes vos desde el Pull Request.
