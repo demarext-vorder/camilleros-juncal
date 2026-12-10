@@ -127,4 +127,25 @@ if 'security-crypto' not in g:
     open(GRADLE, 'w', encoding='utf-8').write(g)
 # config.js: la web del APK acepta http:// solo si la compilacion lo permitio
 open(os.path.join(ROOT, 'www/config.js'), 'w', encoding='utf-8').write('window.CJ_HTTP = %s;\n' % ('true' if HTTP_OK else 'false'))
+
+# 4) Push (FCM): SOLO si se aporta el google-services.json del proyecto Firebase PROPIO (secreto FIREBASE_GOOGLE_SERVICES_B64). Sin él no cambia nada.
+import base64
+GS = os.environ.get('FIREBASE_GOOGLE_SERVICES_B64', '').strip()
+if GS:
+    open(os.path.join(AND, 'app/google-services.json'), 'wb').write(base64.b64decode(GS))
+    shutil.copy(os.path.join(ROOT, 'scripts/android/PushService.java'), JAVA)
+    root_g = os.path.join(AND, 'build.gradle'); rg = open(root_g, encoding='utf-8').read()
+    if 'google-services' not in rg:
+        rg = re.sub(r'dependencies\s*\{', "dependencies {\n        classpath 'com.google.gms:google-services:4.4.2'", rg, count=1); open(root_g, 'w', encoding='utf-8').write(rg)
+    g = open(GRADLE, encoding='utf-8').read()
+    if 'firebase-messaging' not in g:
+        g = re.sub(r'dependencies\s*\{', 'dependencies {\n    implementation "com.google.firebase:firebase-messaging:24.0.0"', g, count=1)
+        g += "\napply plugin: 'com.google.gms.google-services'\n"; open(GRADLE, 'w', encoding='utf-8').write(g)
+    m = open(MAN, encoding='utf-8').read()
+    if 'PushService' not in m:
+        m = m.replace('</application>', '        <service android:name="ar.com.juncal.camilleros.PushService" android:exported="false"><intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter></service>\n    </application>', 1)
+        open(MAN, 'w', encoding='utf-8').write(m)
+    print('Push (FCM) habilitado en esta compilacion')
+else:
+    print('Push (FCM) NO configurado: el APK usa solo la conexion propia (servicio en primer plano)')
 print('Proyecto Android preparado: version', name, code)

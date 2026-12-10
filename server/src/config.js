@@ -19,6 +19,8 @@ module.exports = {
   DEMORA_PEND_MIN: Number(env.DEMORA_PEND_MIN || 10),     // alerta: pendiente sin tomar
   DEMORA_ASIG_MIN: Number(env.DEMORA_ASIG_MIN || 15),     // alerta: aceptado sin retirar al paciente
   DEMORA_TRAS_MIN: Number(env.DEMORA_TRAS_MIN || 30),     // alerta: traslado en marcha demasiado largo
+  FCM_CREDENCIALES: env.FCM_CREDENCIALES || '',            // ruta al JSON de la cuenta de servicio de Firebase (vacío = push deshabilitado)
+  FCM_URL_BASE: env.FCM_URL_BASE || '',                    // solo para pruebas con un FCM simulado
   SESION_IDLE_MIN: Number(env.SESION_IDLE_MIN || 480),   // vence por inactividad (un turno)
   SESION_MAX_H: Number(env.SESION_MAX_H || 16),          // vence siempre, aunque se use
   TICKET_SEG: Number(env.TICKET_SEG || 30),

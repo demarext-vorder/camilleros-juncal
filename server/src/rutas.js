@@ -10,6 +10,7 @@ const entero = (v) => (/^\d{1,9}$/.test(String(v)) ? Number(v) : null);
 
 module.exports = function rutas(app, { db, seg, ws, cfg, backups }) {
   let getTraslado; // lo provee el módulo de traslados
+  const push = require('./push')(db, cfg, (m) => console.log(m));
   const tx = (fn) => { db.exec('BEGIN IMMEDIATE'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
   const pub = (u) => ({ id: u.id, usuario: u.usuario, nombre: u.nombre, rol: u.rol, en_turno: !!u.en_turno });
   const err = (res, code, msg, extra = {}) => res.status(code).json({ error: msg, ...extra });
@@ -50,6 +51,7 @@ module.exports = function rutas(app, { db, seg, ws, cfg, backups }) {
   app.get('/api/me', auth(), (req, res) => res.json(pub(req.user)));
   app.post('/api/ws-ticket', auth(), (req, res) => res.json({ ticket: ws.emitirTicket(req.user, req.sesion), segundos: cfg.TICKET_SEG }));
   app.post('/api/logout', auth(), (req, res) => {
+    if (req.body?.token_push) db.prepare('DELETE FROM dispositivos WHERE token=? AND usuario_id=?').run(String(req.body.token_push), req.user.id);
     seg.revocar(req.sesion.id, 'logout');
     if (!db.prepare("SELECT 1 FROM traslados WHERE camillero_id=? AND estado='EN_TRASLADO'").get(req.user.id)) // con un paciente a cargo sigue de turno
       db.prepare('UPDATE usuarios SET en_turno=0 WHERE id=?').run(req.user.id);
@@ -256,9 +258,15 @@ module.exports = function rutas(app, { db, seg, ws, cfg, backups }) {
 
 
   /* ---------- traslados (máquina de estados y circuito) ---------- */
-  ({ getTraslado } = require('./traslados')(app, { db, seg, ws, cfg, auth, err, tx, entero, txt, norm }));
+  ({ getTraslado } = require('./traslados')(app, { db, seg, ws, cfg, auth, err, tx, entero, txt, norm, push }));
 
-  require('./mensajes')(app, { db, seg, ws, auth, err, entero, txt });
+  app.post('/api/dispositivos', auth(), (req, res) => {
+    const tk = String(req.body?.token || ''); if (tk.length < 20 || tk.length > 400 || /\s/.test(tk)) return err(res, 400, 'Token inválido');
+    db.prepare('INSERT INTO dispositivos (token,usuario_id,creado) VALUES (?,?,?) ON CONFLICT(token) DO UPDATE SET usuario_id=excluded.usuario_id').run(tk, req.user.id, seg.ahora());
+    res.json({ ok: true, push: push.habilitado() });
+  });
+  app.delete('/api/dispositivos', auth(), (req, res) => { db.prepare('DELETE FROM dispositivos WHERE token=? AND usuario_id=?').run(String(req.body?.token || ''), req.user.id); res.json({ ok: true }); });
+  require('./mensajes')(app, { db, seg, ws, auth, err, entero, txt, push });
   require('./estadisticas')(app, { db, seg, auth, err, txt });
 
   /* ---------- auditoría y respaldo (admin) ---------- */

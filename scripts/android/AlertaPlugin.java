@@ -39,6 +39,14 @@ public class AlertaPlugin extends Plugin {
         call.resolve();
     }
 
+    /** Token de FCM guardado por PushService (null si Firebase no está configurado en esta compilación). */
+    @PluginMethod
+    public void tokenPush(PluginCall call) {
+        com.getcapacitor.JSObject r = new com.getcapacitor.JSObject();
+        try { r.put("token", Seguro.prefs(getContext()).getString("fcm_token", null)); } catch (Exception e) { r.put("token", (String) null); }
+        call.resolve(r);
+    }
+
     @PluginMethod
     public void silenciar(PluginCall call) { AlertaService.silenciarSiHay(); call.resolve(); }
 }

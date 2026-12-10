@@ -51,7 +51,7 @@ test('migración: una base v1 con datos se adopta sin perder nada y es reversibl
   assert.ok(await s.login('admin', '2468'), 'el usuario v1 sigue funcionando (mismo hash)');
   const d2 = new DatabaseSync(file);
   assert.equal(d2.prepare('SELECT COUNT(*) c FROM traslados').get().c, 1); assert.equal(d2.prepare('SELECT COUNT(*) c FROM eventos').get().c, 1);
-  assert.equal(d2.prepare('SELECT MAX(version) v FROM schema_version').get().v, 5);
+  assert.equal(d2.prepare('SELECT MAX(version) v FROM schema_version').get().v, 6);
   assert.equal(d2.prepare("SELECT estado FROM traslado_destinos WHERE traslado_id=1 AND orden=1").get().estado, 'VERIFICADO', 'el traslado v1 completado queda con su destino verificado');
   assert.ok(d2.prepare('SELECT COUNT(*) c FROM medios_transporte').get().c >= 3 && d2.prepare('SELECT COUNT(*) c FROM accesorios_cuidados').get().c >= 6);
   assert.ok(fs.readdirSync(dir).some((f) => f.includes('.pre-v')), 'se hizo copia previa a migrar');

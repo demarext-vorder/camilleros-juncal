@@ -4,7 +4,7 @@ const E = require('./estados');
 const V = require('./vistas');
 
 const MIN = 60000;
-module.exports = function rutasTraslados(app, { db, seg, ws, cfg, auth, err, tx, entero, txt, norm }) {
+module.exports = function rutasTraslados(app, { db, seg, ws, cfg, auth, err, tx, entero, txt, norm, push }) {
   const ev = seg.evento;
   const SQL_TR = `SELECT t.*, p.nombre AS paciente, p.dni, p.historia, p.cama, p.sector AS paciente_sector,
     p.aislamiento, p.oxigeno, p.movilidad, l.nombre AS destino, l.codigo AS destino_codigo,
@@ -66,7 +66,7 @@ module.exports = function rutasTraslados(app, { db, seg, ws, cfg, auth, err, tx,
   const crudo = (id) => db.prepare('SELECT * FROM traslados WHERE id=?').get(id); // fila para mover()
   const seguro = (fn) => (req, res) => { try { return fn(req, res); } catch (e) { if (e.http) return err(res, e.http, e.message, { codigo: e.codigo }); throw e; } };
   const duenio = (req, t) => t && t.camillero_id === req.user.id;
-  const emitir = (tipo, id, extra) => ws.emitir(tipo, getTraslado(id), extra);
+  const emitir = (tipo, id, extra) => { const t = getTraslado(id); ws.emitir(tipo, t, extra); if (tipo === 'nueva' && push && t) push.alNuevo(t).catch(() => {}); };
 
   /* ---------- listado y emisión ---------- */
   app.get('/api/traslados', auth(), (req, res) => {

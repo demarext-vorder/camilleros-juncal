@@ -1,6 +1,6 @@
 'use strict';
 /** Mensajería operativa conmutador ↔ camillero. Texto corto, sin datos clínicos; cada usuario solo ve lo suyo. */
-module.exports = function rutasMensajes(app, { db, seg, ws, auth, err, entero, txt }) {
+module.exports = function rutasMensajes(app, { db, seg, ws, auth, err, entero, txt, push }) {
   const limites = new Map(); // usuario -> marcas de tiempo (máx. 20 por minuto)
   const permitido = (uid) => { const ahora = Date.now(), v = (limites.get(uid) || []).filter((t) => ahora - t < 60000); if (v.length >= 20) return false; v.push(ahora); limites.set(uid, v); return true; };
   const vista = (m) => ({ id: m.id, traslado_id: m.traslado_id, de_id: m.de_id, de: m.de, a_id: m.a_id, texto: m.texto, ts: m.ts, leido_en: m.leido_en });
@@ -29,6 +29,7 @@ module.exports = function rutasMensajes(app, { db, seg, ws, auth, err, entero, t
     const id = Number(db.prepare('INSERT INTO mensajes (traslado_id,de_id,a_id,texto,ts) VALUES (?,?,?,?,?)').run(tid, u.id, aId, texto, ts).lastInsertRowid);
     const m = vista({ ...db.prepare(`${SQL} WHERE m.id=?`).get(id) });
     ws.enviarA(aId ? { ids: [aId] } : { rol: 'conmutador' }, { tipo: 'mensaje', mensaje: m });
+    if (push) push.avisar(aId ? [aId] : db.prepare("SELECT id FROM usuarios WHERE rol IN ('conmutador','admin') AND activo=1").all().map((x) => x.id), 'mensaje').catch(() => {});
     res.json(m);
   });
 

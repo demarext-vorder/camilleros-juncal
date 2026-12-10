@@ -197,25 +197,52 @@ function beep() {
 
 /* ---------- Sesión / conexión ---------- */
 function salir(silencioso) {
-  if (S.token && !silencioso) api('/logout', 'POST').catch(() => {});
+  const tk = (LS.get('cj_push') || '').split('|')[0];
+  if (S.token && !silencioso) api('/logout', 'POST', tk ? { token_push: tk } : undefined).catch(() => {});
+  LS.del('cj_push'); LS.del('cj_cola'); clearTimeout(wsTimer);
   if (!S.demo) Nat.servicio(false);
   S.demo = false; Demo.onMessage(null);
   if (S.ws) { S.ws.onclose = null; S.ws.close(); S.ws = null; }
   S.token = null; S.user = null; Sesion.borrar(); S.tab = null; render();
+}
+
+/* ---- Fase 8: cola sin conexión y notificaciones push ----
+   Solo se encolan MENSAJES. Nunca verificaciones, aceptaciones ni cierres: esas acciones exigen confirmación inmediata del servidor. */
+const COLA_MAX = 20, COLA_VIDA_MS = 10 * 60 * 1000;
+const leerCola = () => { try { return JSON.parse(LS.get('cj_cola') || '[]'); } catch { return []; } };
+const guardarCola = (c) => LS.set('cj_cola', JSON.stringify(c.slice(-COLA_MAX)));
+function encolarMensaje(cuerpo) { const c = leerCola(); c.push({ cuerpo, t: Date.now() }); guardarCola(c); }
+async function vaciarCola() {
+  const c = leerCola().filter((x) => Date.now() - x.t < COLA_VIDA_MS); if (!c.length) return guardarCola([]);
+  const quedan = []; let enviados = 0;
+  for (const x of c) { try { await api('/mensajes', 'POST', x.cuerpo); enviados++; } catch (e) { if (!/conexión/i.test(e.message)) continue; quedan.push(x); } }
+  guardarCola(quedan); if (enviados) toast(`${enviados} mensaje(s) pendiente(s) enviado(s) ✔`);
+}
+async function registrarPush() {
+  if (!NATIVE || S.demo || !S.token) return;
+  try { const { token } = await plug('Alerta').tokenPush(); if (token && LS.get('cj_push') !== token + '|' + S.user.id) { await api('/dispositivos', 'POST', { token }); LS.set('cj_push', token + '|' + S.user.id); } } catch (e) { /* Firebase no configurado en este APK */ }
 }
 async function conectarWS() {
   if (S.demo) { S.conectado = true; Demo.onMessage(onMensaje); return; }
   if (S.ws) { S.ws.onclose = null; try { S.ws.close(); } catch {} S.ws = null; }
   if (!S.token) return;
   let ticket;
-  try { ticket = (await api('/ws-ticket', 'POST')).ticket; } catch { if (S.token) setTimeout(conectarWS, 3000); return; }
+  try { ticket = (await api('/ws-ticket', 'POST')).ticket; } catch { if (S.token) reintentarWS(); return; }
   if (!S.token) return;
   const base = (S.server || location.origin).replace(/^http/, 'ws');
   const ws = new WebSocket(`${base}/ws`); S.ws = ws;
   ws.onopen = () => ws.send(JSON.stringify({ tipo: 'auth', ticket }));
-  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.tipo === 'listo') { S.conectado = true; cargar(); pintarEstado(); } else onMensaje(m); };
-  ws.onclose = (e) => { S.conectado = false; pintarEstado(); if (S.token && e.code !== 4001) setTimeout(conectarWS, 3000); else if (S.token) api('/me').catch(() => {}); };
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.tipo === 'listo') { S.conectado = true; wsEspera = 1000; cargar(); pintarEstado(); vaciarCola(); registrarPush(); } else onMensaje(m); };
+  ws.onclose = (e) => { S.conectado = false; pintarEstado(); if (S.token && e.code !== 4001) reintentarWS(); else if (S.token) api('/me').catch(() => {}); };
 }
+/* Reconexión con espera creciente (1 s → 30 s, con variación) y reintento inmediato al volver la red o la app. */
+let wsEspera = 1000, wsTimer = null;
+function reintentarWS() {
+  clearTimeout(wsTimer); const t = wsEspera * (0.8 + Math.random() * 0.4); wsEspera = Math.min(wsEspera * 2, 30000);
+  wsTimer = setTimeout(conectarWS, t);
+}
+const reconectarYa = () => { if (S.token && !S.demo && (!S.ws || S.ws.readyState > 1)) { wsEspera = 1000; clearTimeout(wsTimer); conectarWS(); } };
+window.addEventListener('online', reconectarYa); document.addEventListener('visibilitychange', () => { if (!document.hidden) reconectarYa(); });
 const pintarEstado = () => { const el = $('#conn'); if (el) el.innerHTML = live(); };
 
 function onMensaje(m) {
@@ -582,7 +609,7 @@ async function abrirMensajes(tid, aId, nombre) {
   modal(`<h3>Mensajes${nombre ? ' · ' + esc(nombre) : ''}</h3><div class="tl" id="msgs" style="max-height:34vh;overflow:auto">${lista.map(burbuja).join('') || '<div class="meta">Todavía no hay mensajes.</div>'}</div>
     <div class="chips">${rap.map((r) => `<button class="chip" data-rap="${r.id}">${esc(r.texto)}</button>`).join('')}</div>
     <textarea id="msg-t" rows="2" maxlength="300" placeholder="Escribí un mensaje corto (sin datos clínicos)"></textarea><div style="height:8px"></div><button class="btn" id="msg-ok">Enviar</button>`, () => {
-    const enviar = async (cuerpo) => { try { await api('/mensajes', 'POST', { traslado_id: tid, ...(aId ? { a_id: aId } : {}), ...cuerpo }); cerrarModal(); toast('Mensaje enviado ✔'); } catch (e) { toast(e.message, 5000); } };
+    const enviar = async (cuerpo) => { const c = { traslado_id: tid, ...(aId ? { a_id: aId } : {}), ...cuerpo }; try { await api('/mensajes', 'POST', c); cerrarModal(); toast('Mensaje enviado ✔'); } catch (e) { if (/conexión/i.test(e.message)) { encolarMensaje(c); cerrarModal(); toast('Sin conexión: el mensaje se enviará cuando vuelva (hasta 10 min)', 6000); } else toast(e.message, 5000); } };
     document.querySelectorAll('[data-rap]').forEach((b) => (b.onclick = () => enviar({ rapido_id: Number(b.dataset.rap) })));
     $('#msg-ok').onclick = () => { const t = $('#msg-t').value.trim(); if (t) enviar({ texto: t }); };
     const f = $('#msgs'); if (f) f.scrollTop = f.scrollHeight;

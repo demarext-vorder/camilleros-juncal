@@ -62,6 +62,7 @@ jobs:
       - name: Generar proyecto Android
         env:
           PERMITIR_HTTP: ${{ github.event.inputs.permitir_http == 'true' && '1' || '0' }}
+          FIREBASE_GOOGLE_SERVICES_B64: ${{ secrets.FIREBASE_GOOGLE_SERVICES_B64 }}   # opcional: proyecto Firebase propio (ver docs/PUSH-FCM.md)
         run: |
           npx cap add android
           VERSION_CODE=${{ github.run_number }} VERSION_NAME=2.0.${{ github.run_number }} python3 scripts/prepare-android.py
