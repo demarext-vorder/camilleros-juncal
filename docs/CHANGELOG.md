@@ -14,4 +14,20 @@
   - El conmutador ve ahora cuándo un camillero de turno perdió la conexión.
   - Importación de pacientes centralizada en un único punto (`upsertPacientes`): la misma protección de identidad (no pisar la pulsera de un paciente con traslado activo, descartar pulseras duplicadas del mismo lote, no borrar datos por una actualización parcial) corre ahora para el adaptador hospitalario, la importación CSV/JSON y la integración con Ingresos por igual.
   - Limpieza: se quitaron del repositorio dos archivos `.bak` de prueba generados por error al respaldar una base en memoria (estaban vacíos); corregido el respaldo para que una base en memoria no vuelva a crear archivos sueltos; `.gitignore` ampliado para excluir bases de datos, respaldos y credenciales.
-- La v1 permanece en `main`, sin cambios; la fusión de `feature/camilleros-v2` a `main` no pudo completarse en esta sesión por un permiso del entorno (ver informe).
+- **Fase 10.2:**
+  - **Corrección real de un bug de respaldos:** pedir dos respaldos dentro del mismo minuto devolvía en silencio el archivo viejo, sin los datos nuevos (lo encontró una prueba de restauración real, no una revisión de código). Ahora cada respaldo tiene nombre único garantizado y el orden alfabético de los archivos coincide con el orden real en que se crearon, así la rotación (`BACKUP_KEEP`) borra siempre los más viejos.
+  - Se probó de punta a punta, contra una base real: crear respaldos, rotarlos, "romper" la base activa, restaurar con `restaurar.js` tal como lo haría un operador, y confirmar que el dato sigue ahí después de reiniciar el servidor.
+  - Pull Request #1 abierto (`feature/camilleros-v2` → `main`) con los respaldos correspondientes ya creados.
+- **Fase 10.3:**
+  - Pull Request #1 fusionado a `main`: la v2 reemplaza a la v1 como rama principal. Ramas de respaldo (`respaldo/main-v1`, `respaldo/feature-camilleros-v2-pre-merge`) conservadas.
+  - Revisión de seguridad puntual: headers de seguridad (CSP, X-Frame-Options, X-Content-Type-Options, HSTS) ya presentes; autenticación por token Bearer (sin cookies de sesión, por lo que no aplica CSRF clásico); `npm audit` sin vulnerabilidades reportadas.
+  - Nueva documentación: `docs/CHECKLIST-PRUEBAS-FISICAS.md` (guía paso a paso para probar cámara/QR, push, actualización y modo sin conexión en un teléfono real) y `docs/PENDIENTES.md` (lista de tareas pendientes del plan 2.1, como documento y no solo en el chat).
+- **Fase 22 (antes deliberadamente pospuesta, ahora pedida explícitamente):** el modo demostración (`www/demo.js`) queda al día con las funciones de la Fase 9/22:
+  - Nuevo endpoint `/catalogos` simulado (medios de transporte y accesorios de ejemplo), para que el formulario del conmutador muestre esos campos también en la demo.
+  - Creación de traslados adaptada a lo que ya manda la interfaz real desde la Fase 9 (`destinos: []` en vez de `destino_id` suelto) — esto estaba roto en la demo desde esa fase: cualquier emisión fallaba con "Paciente o destino inválido".
+  - Destinos múltiples ordenados e ida y vuelta: el traslado avanza parada por parada (`destino_num`/`destinos_total`) y, si es ida y vuelta, el regreso al lugar de origen cuenta como la última parada antes de completarse.
+  - Medio de transporte y accesorios estructurados: se guardan, se resuelven por nombre y se muestran como un renglón y chips en la tarjeta del traslado (visible tanto en la demo como con el servidor real).
+  - El camillero virtual ("Lucía") que sigue la demo ahora recorre todas las paradas de un traslado, no solo la primera.
+  - El panel de equipo del conmutador ya no muestra "⚠ Sin conexión" para todos en la demo (antes faltaba el campo `conectado` que agregó la Fase 6): en la demo, sin una conexión real que perder, todos los de turno figuran conectados.
+  - Probado con un arnés de Node que ejecuta `demo.js` fuera del navegador (sin servidor), replicando el mismo traslado de ida y vuelta con destinos múltiples que prueba `mensajes_stats.test.js` contra el servidor real.
+- La v1 queda conservada en la rama `respaldo/main-v1`; `main` es ahora la v2.
