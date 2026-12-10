@@ -162,6 +162,7 @@ module.exports = function rutasTraslados(app, { db, seg, ws, cfg, auth, err, tx,
     if (!t || !['PENDIENTE', 'ASIGNADO'].includes(t.fase)) return err(res, 409, 'Solo se asigna un traslado pendiente');
     const cam = req.body?.camillero_id == null ? null : db.prepare("SELECT id,nombre FROM usuarios WHERE id=? AND rol='camillero' AND activo=1").get(entero(req.body.camillero_id));
     if (req.body?.camillero_id != null && !cam) return err(res, 400, 'Camillero inválido');
+    if (!cam && t.fase === 'PENDIENTE') return res.json(V.para(req.user, getTraslado(id))); // ya estaba sin asignar: no hay nada que cambiar
     E.mover(db, t, cam ? 'ASIGNADO' : 'PENDIENTE', seg.ahora(), { asignado_a: cam ? cam.id : null });
     ev(id, req.user.nombre, cam ? 'ASIGNADO' : 'ASIGNACION_QUITADA', cam ? cam.nombre : null);
     emitir('nueva', id, { reasignada: true }); res.json(V.para(req.user, getTraslado(id)));

@@ -79,6 +79,7 @@ test('asignar, reasignar (solo antes de retirar al paciente), postergar y reacti
   assert.equal((await post(s, c1, tr.id, 'aceptar')).status, 409, 'un postergado no se acepta');
   assert.equal((await post(s, cm, tr.id, 'reactivar')).body.fase, 'PENDIENTE');
   if (otro) { await post(s, cm, tr.id, 'asignar', { camillero_id: otro.id }); assert.equal((await post(s, c1, tr.id, 'aceptar')).status, 409, 'asignado a otro'); }
+  assert.equal((await post(s, cm, tr.id, 'asignar', { camillero_id: null })).body.fase, 'PENDIENTE', 'quitar la asignación de algo sin asignar no falla');
   assert.equal((await post(s, cm, tr.id, 'asignar', { camillero_id: cam.id })).body.fase, 'ASIGNADO');
   await post(s, c1, tr.id, 'aceptar');
   const re = (await post(s, cm, tr.id, 'reasignar', { camillero_id: otro ? otro.id : cam.id })).body;
