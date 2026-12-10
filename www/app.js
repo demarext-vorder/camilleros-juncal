@@ -816,12 +816,17 @@ const Upd = {
     try {
       const P = plug('ApkUpdater');
       const cur = (await P.getVersion()).code;
-      const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' } });
+      // La v2 se publica como pre-lanzamiento "v2-N" (N = número de compilación = versionCode).
+      // No usa /releases/latest para no mezclarse con la v1 (apk-N), que sigue con su propio aviso.
+      const r = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=30`, { headers: { Accept: 'application/vnd.github+json' } });
       if (!r.ok) return;
-      const j = await r.json();
-      const a = (j.assets || []).find((x) => /\.apk$/i.test(x.name));
-      const code = parseInt(String(j.tag_name || '').replace(/\D/g, ''), 10);
-      if (!a || !code) return;
+      let j = null, code = 0;
+      for (const x of await r.json()) {
+        const m = /^v2-(\d+)$/.exec(x.tag_name || ''); const n = m ? parseInt(m[1], 10) : 0;
+        if (n > code && !x.draft && (x.assets || []).some((q) => /\.apk$/i.test(q.name))) { j = x; code = n; }
+      }
+      if (!j) return;
+      const a = j.assets.find((x) => /\.apk$/i.test(x.name));
       const v = { code, version: j.name || j.tag_name, size: a.size, url: a.browser_download_url };
       if (v.code > cur && v.code !== this.omitida) this.mostrar(v);
     } catch { /* sin conexión o repo sin release: se reintenta luego */ }
