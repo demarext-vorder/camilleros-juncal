@@ -44,17 +44,26 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          DEV_KEYSTORE_B64: ${{ secrets.DEV_KEYSTORE_B64 }}
+          DEV_KEYSTORE_PASSWORD: ${{ secrets.DEV_KEYSTORE_PASSWORD }}
+          DEV_KEY_ALIAS: ${{ secrets.DEV_KEY_ALIAS }}
+          DEV_KEY_PASSWORD: ${{ secrets.DEV_KEY_PASSWORD }}
         run: |
+          # Firma de PRODUCCIÓN: KEYSTORE_B64 y relacionados (independiente de la de desarrollo).
+          # Firma de DESARROLLO: DEV_KEYSTORE_B64 y relacionados — permanente y propia para las compilaciones
+          # de prueba (v2-N), para que Android acepte actualizar una sobre otra. Nunca se publica como
+          # actualizable un APK firmado con una clave temporal de un solo uso.
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "FIRMA=produccion" >> "$GITHUB_ENV"
             P="$KEYSTORE_PASSWORD"; A="$KEY_ALIAS"; K="$KEY_PASSWORD"
+          elif [ -n "$DEV_KEYSTORE_B64" ] && [ -n "$DEV_KEYSTORE_PASSWORD" ] && [ -n "$DEV_KEY_ALIAS" ] && [ -n "$DEV_KEY_PASSWORD" ]; then
+            echo "$DEV_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "FIRMA=desarrollo" >> "$GITHUB_ENV"
+            P="$DEV_KEYSTORE_PASSWORD"; A="$DEV_KEY_ALIAS"; K="$DEV_KEY_PASSWORD"
           else
-            echo "::warning::Sin secretos de firma: se firma con una clave TEMPORAL. Este APK no podrá actualizarse sobre otro de otra compilación."
-            P=$(openssl rand -hex 16); A=temporal; K="$P"
-            keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storetype PKCS12 -alias "$A" -keyalg RSA -keysize 2048 -validity 3650 \
-              -storepass "$P" -keypass "$K" -dname "CN=Camilleros Juncal (prueba)" >/dev/null 2>&1
-            echo "FIRMA=temporal" >> "$GITHUB_ENV"
+            echo "::error::Sin DEV_KEYSTORE_B64 (ni KEYSTORE_B64): no se genera clave temporal, porque un APK firmado así nunca puede actualizarse sobre el siguiente. Cargá los secretos de firma de desarrollo (ver docs/FIRMA.md) antes de volver a correr este flujo."
+            exit 1
           fi
           echo "::add-mask::$P"; echo "::add-mask::$K"
           { echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks"; echo "KEYSTORE_PASSWORD=$P"; echo "KEY_ALIAS=$A"; echo "KEY_PASSWORD=$K"; } >> "$GITHUB_ENV"
@@ -72,21 +81,32 @@ jobs:
         working-directory: android
         run: ./gradlew assembleRelease --no-daemon
 
-      - name: Verificar firma
+      - name: Verificar firma y generar checksum
         run: |
           APK=android/app/build/outputs/apk/release/app-release.apk
           $ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/apksigner verify --print-certs "$APK" | head -3
           cp "$APK" Camilleros-Juncal.apk
+          sha256sum Camilleros-Juncal.apk | tee Camilleros-Juncal.apk.sha256
 
       - uses: actions/upload-artifact@v4
         with:
           name: Camilleros-Juncal-APK
-          path: Camilleros-Juncal.apk
+          path: |
+            Camilleros-Juncal.apk
+            Camilleros-Juncal.apk.sha256
 
-      - name: "Publicar prueba (pre-lanzamiento, no activa el aviso de actualización de la v1)"
+      - name: "Publicar (pre-lanzamiento de desarrollo salvo rama main con firma de producción)"
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v2-${{ github.run_number }}" Camilleros-Juncal.apk --prerelease \
-            --title "Camilleros Juncal 2.0 (prueba #${{ github.run_number }}, firma: ${FIRMA})" \
-            --notes "APK de PRUEBA de la rama feature/camilleros-v2 (firma ${FIRMA}). Instalar a mano; no reemplaza a la v1 publicada."
+          SHA=$(cut -d' ' -f1 Camilleros-Juncal.apk.sha256)
+          if [ "${{ github.ref_name }}" = "main" ] && [ "$FIRMA" = "produccion" ]; then
+            CANAL=produccion; PRE=""; TAG="v2-prod-${{ github.run_number }}"
+            TITULO="Camilleros Juncal 2.1 (candidata, firma de producción)"
+            NOTAS="Compilación de main con firma de producción. Sigue en desarrollo; no está validada para uso hospitalario real. SHA-256: $SHA"
+          else
+            CANAL=desarrollo; PRE="--prerelease"; TAG="v2-${{ github.run_number }}"
+            TITULO="Camilleros Juncal 2.1 Alpha (desarrollo #${{ github.run_number }}, firma: ${FIRMA})"
+            NOTAS="APK de DESARROLLO de la rama ${{ github.ref_name }} (firma ${FIRMA}). No reemplaza a la v1 publicada ni es apta para producción. SHA-256: $SHA"
+          fi
+          gh release create "$TAG" Camilleros-Juncal.apk Camilleros-Juncal.apk.sha256 $PRE --title "$TITULO" --notes "$NOTAS"

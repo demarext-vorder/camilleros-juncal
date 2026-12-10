@@ -26,6 +26,8 @@ function versionActual(db) {
 }
 
 function respaldar(db, file, etiqueta) {
+  // Una base en memoria (o sin archivo) no tiene dónde respaldarse: no se crean archivos sueltos.
+  if (!file || file === ':memory:' || file.startsWith('file::memory:')) return '(en memoria: sin copia)';
   const destino = `${file}.${etiqueta}.bak`;
   if (fs.existsSync(destino)) fs.rmSync(destino);
   db.exec(`VACUUM INTO '${destino.replace(/'/g, "''")}'`);

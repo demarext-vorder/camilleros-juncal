@@ -5,3 +5,23 @@ server/data/
 *.db-wal
 *.db-shm
 .DS_Store
+
+# Datos, respaldos y secretos: nunca al repositorio
+*.sqlite
+*.sqlite3
+*.db-journal
+*.bak
+*.antes-de-restaurar.*
+:memory:*
+server/data/
+server/backups/
+.env
+.env.*
+*.keystore
+*.jks
+google-services.json
+*service-account*.json
+fcm-*.json
+*.log
+*.tmp
+tmp/

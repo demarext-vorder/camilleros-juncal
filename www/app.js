@@ -813,6 +813,7 @@ const Upd = {
   omitida: 0, abierta: false,
   async check() {
     if (!NATIVE || S.demo || S.perm || this.abierta) return;
+    if (S.user && miActivo()) return; // no interrumpir un traslado activo con el aviso de actualización
     try {
       const P = plug('ApkUpdater');
       const cur = (await P.getVersion()).code;
@@ -850,6 +851,7 @@ const Upd = {
       else say('Abriendo el instalador de Android…');
     };
     go.onclick = async () => {
+      if (S.user && miActivo()) { say('Tenés un traslado activo: terminalo antes de actualizar.'); return; }
       go.disabled = true;
       try {
         if (!bajado) {
