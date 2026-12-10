@@ -458,7 +458,11 @@ function bindMio(t) {
   };
   const completar = async (codigo) => {
     if (!codigo) return; S.scanErr = '';
-    try { const r = await api(`/traslados/${t.id}/completar`, 'POST', { codigo, nota: S.nota }); S.nota = ''; S.finalizado = r; navigator.vibrate && navigator.vibrate(200); await cargar(); }
+    try {
+      const r = await api(`/traslados/${t.id}/completar`, 'POST', { codigo, nota: S.nota }); S.nota = '';
+      if (r.estado === 'COMPLETADA') S.finalizado = r; else toast(`✔ Destino verificado. Siguiente: ${r.destino} (${r.destino_num}/${r.destinos_total})`, 5000);
+      navigator.vibrate && navigator.vibrate(200); await cargar();
+    }
     catch (e) { S.scanErr = e.message; navigator.vibrate && navigator.vibrate([300, 100, 300]); beep(); render(); }
   };
   const a = $('#scan-pac'); if (a) a.onclick = async () => retirar(await escanear('Escaneá la pulsera del paciente', S.demo ? Demo.pacienteCodigo(t.paciente_id) : null));

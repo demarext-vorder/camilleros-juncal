@@ -5,7 +5,8 @@
  */
 const COMUN = ['id', 'paciente_id', 'estado', 'prioridad', 'requisitos', 'nota_emision', 'origen', 'destino', 'destino_id',
   'emitido_en', 'aceptado_en', 'retirado_en', 'completado_en', 'camillero_id', 'camillero', 'nota_final',
-  'cancelacion_solicitada_en', 'cancelacion_resuelta_en', 'cama', 'paciente_sector', 'aislamiento', 'oxigeno', 'movilidad', 'paciente'];
+  'cancelacion_solicitada_en', 'cancelacion_resuelta_en', 'cama', 'paciente_sector', 'aislamiento', 'oxigeno', 'movilidad', 'paciente',
+  'medio_transporte', 'ida_y_vuelta', 'destinos', 'destinos_total', 'destino_num', 'accesorios', 'pausa_activa', 'pausa_acumulada_seg'];
 const pick = (t, campos) => { const o = {}; for (const k of campos) if (k in t) o[k] = t[k]; return o; };
 
 function paraCamillero(t) {
