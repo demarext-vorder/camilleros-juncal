@@ -255,20 +255,11 @@ module.exports = function rutas(app, { db, seg, ws, cfg, backups }) {
   });
 
 
-  app.get('/api/estadisticas', auth('conmutador', 'admin'), (req, res) => {
-    const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
-    const rows = db.prepare('SELECT estado, emitido_en, aceptado_en, completado_en FROM traslados WHERE emitido_en >= ?').all(hoy.toISOString());
-    const min = (a, b) => (new Date(b) - new Date(a)) / 60000;
-    const resp = rows.filter((r) => r.aceptado_en).map((r) => min(r.emitido_en, r.aceptado_en));
-    const dur = rows.filter((r) => r.completado_en).map((r) => min(r.aceptado_en, r.completado_en));
-    const avg = (a) => (a.length ? Math.round((a.reduce((x, y) => x + y, 0) / a.length) * 10) / 10 : null);
-    res.json({ total: rows.length, completados: rows.filter((r) => r.estado === 'COMPLETADA').length,
-      pendientes: rows.filter((r) => r.estado === 'EMITIDA').length,
-      en_curso: rows.filter((r) => ['ACEPTADA', 'EN_TRASLADO'].includes(r.estado)).length, min_respuesta: avg(resp), min_traslado: avg(dur) });
-  });
-
   /* ---------- traslados (máquina de estados y circuito) ---------- */
   ({ getTraslado } = require('./traslados')(app, { db, seg, ws, cfg, auth, err, tx, entero, txt, norm }));
+
+  require('./mensajes')(app, { db, seg, ws, auth, err, entero, txt });
+  require('./estadisticas')(app, { db, seg, auth, err, txt });
 
   /* ---------- auditoría y respaldo (admin) ---------- */
   app.get('/api/auditoria', auth('admin'), (req, res) =>

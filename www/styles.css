@@ -303,3 +303,7 @@ span.chip,div.chip{min-height:0;box-shadow:none;border:1px solid var(--line);bac
 .pill.norm,.pill.e-ACEPTADA{color:var(--blue)}.pill.e-EMITIDA{color:var(--amber)}
 .chip.sel{box-shadow:none;border:1.5px solid var(--blue)}
 .link{color:var(--blue)}
+.msg{background:var(--blue-t);border-radius:12px;padding:8px 12px;margin:6px 0 6px 0;max-width:88%}
+.msg.mio{background:var(--green-t);margin-left:auto}
+.msg small{color:var(--soft)}
+input[type=date]{min-height:48px}

@@ -219,6 +219,7 @@ async function conectarWS() {
 const pintarEstado = () => { const el = $('#conn'); if (el) el.innerHTML = live(); };
 
 function onMensaje(m) {
+  if (m.tipo === 'mensaje' && m.mensaje) { navigator.vibrate && navigator.vibrate([200, 100, 200]); beep(); toast(`💬 ${m.mensaje.de}: ${m.mensaje.texto}`, 7000); return; }
   if (m.tipo === 'nueva' && S.user.rol === 'camillero' && m.traslado && !S.alertados.has(m.traslado.id + m.traslado.emitido_en + (m.devuelta ? 'd' : ''))) {
     S.alertados.add(m.traslado.id + m.traslado.emitido_en + (m.devuelta ? 'd' : ''));
     if (!miActivo()) alertaNueva(m.traslado);
@@ -470,7 +471,9 @@ function vistaCamillero(app) {
   app.querySelectorAll('[data-ac]').forEach((b) => (b.onclick = () => accion(`/traslados/${b.dataset.ac}/aceptar`, null, () => { S.tab = 'mio'; })));
   bindMio(act);
 }
-function vistaMiTraslado(t) {
+const btnMsg = () => (S.demo ? '' : '<div class="row" style="justify-content:center"><button class="link" id="msg-btn">💬 Mensajes con el conmutador</button></div>');
+function vistaMiTraslado(t) { return vistaMiTrasladoBase(t) + (t && !S.finalizado ? btnMsg() : ''); }
+function vistaMiTrasladoBase(t) {
   if (S.finalizado) { const f = S.finalizado; return `<div class="card done-card"><div class="ck">${ICON('check')}</div><h2 style="margin:0">Traslado finalizado</h2><p class="meta">${esc(f.paciente)} entregado en <b>${esc(f.destino)}</b></p><p class="meta">Responsable: <b>${esc(f.camillero || S.user.nombre)}</b> · Duración: ${Math.max(1, Math.round((new Date(f.completado_en) - new Date(f.aceptado_en)) / 60000))} min</p><button class="btn" id="fin-ok">Listo</button></div>`; }
   if (!t) return `<div class="empty">${bigIco('check')}<b>No tenés un traslado en curso</b><div>Aceptá uno desde “Pendientes”.</div></div>`;
   if (t.fase) { const v = vistaCircuito(t); if (v) return v; }
@@ -563,6 +566,7 @@ function bindMio(t) {
   const d = $('#man-dest'); if (d) d.onclick = async () => { S.nota = $('#nota').value; completar(await codigoManual('Código del destino (ej. LUG-RX01)')); };
   const rc = $('#res-canc'); if (rc) rc.onclick = () => modal(`<h3>Confirmar entrega</h3><p class="hint">Indicá dónde y a quién quedó entregado el paciente.</p><textarea id="rcn" rows="3" placeholder="Ej.: Entregado en 304-A a enfermería (Laura)"></textarea><div style="height:12px"></div><button class="btn red" id="rc-ok">Confirmar</button><button class="link" style="width:100%" data-cerrar>Volver</button>`, () => {
     $('#rc-ok').onclick = () => { const nota = $('#rcn').value; cerrarModal(); accion(`/traslados/${t.id}/resolver-cancelacion`, { nota }); }; });
+  const mb = $('#msg-btn'); if (mb) mb.onclick = () => abrirMensajes(t.id, null, 'Conmutador');
   const n = $('#nota'); if (n) n.oninput = () => (S.nota = n.value);
   document.querySelectorAll('[data-nota]').forEach((x) => (x.onclick = () => { S.nota = (S.nota ? S.nota + ', ' : '') + x.dataset.nota; $('#nota').value = S.nota; }));
   const l = $('#liberar'); if (l) l.onclick = () => modal(`<h3>¿Devolver el traslado?</h3><p class="hint">Vuelve a la lista para que lo tome otro camillero.</p><button class="btn red" id="lib-ok">Sí, devolver</button><button class="link" style="width:100%" data-cerrar>No</button>`, () => {
@@ -570,18 +574,63 @@ function bindMio(t) {
 }
 
 /* ----- Conmutador / Admin ----- */
+
+/* ---- Fase 7: mensajería y estadísticas (no disponible en la demo) ---- */
+async function abrirMensajes(tid, aId, nombre) {
+  const [lista, rap] = await Promise.all([api('/mensajes?traslado_id=' + tid).catch(() => []), api('/mensajes-rapidos').catch(() => [])]);
+  const burbuja = (m) => `<div class="msg ${m.de_id === S.user.id ? 'mio' : ''}"><b>${esc(m.de)}</b> <small>${hora(m.ts)}</small><div>${esc(m.texto)}</div></div>`;
+  modal(`<h3>Mensajes${nombre ? ' · ' + esc(nombre) : ''}</h3><div class="tl" id="msgs" style="max-height:34vh;overflow:auto">${lista.map(burbuja).join('') || '<div class="meta">Todavía no hay mensajes.</div>'}</div>
+    <div class="chips">${rap.map((r) => `<button class="chip" data-rap="${r.id}">${esc(r.texto)}</button>`).join('')}</div>
+    <textarea id="msg-t" rows="2" maxlength="300" placeholder="Escribí un mensaje corto (sin datos clínicos)"></textarea><div style="height:8px"></div><button class="btn" id="msg-ok">Enviar</button>`, () => {
+    const enviar = async (cuerpo) => { try { await api('/mensajes', 'POST', { traslado_id: tid, ...(aId ? { a_id: aId } : {}), ...cuerpo }); cerrarModal(); toast('Mensaje enviado ✔'); } catch (e) { toast(e.message, 5000); } };
+    document.querySelectorAll('[data-rap]').forEach((b) => (b.onclick = () => enviar({ rapido_id: Number(b.dataset.rap) })));
+    $('#msg-ok').onclick = () => { const t = $('#msg-t').value.trim(); if (t) enviar({ texto: t }); };
+    const f = $('#msgs'); if (f) f.scrollTop = f.scrollHeight;
+    lista.filter((m) => m.de_id !== S.user.id && !m.leido_en).forEach((m) => api(`/mensajes/${m.id}/leido`, 'POST').catch(() => {}));
+  });
+}
+const rangoFechas = (dias) => { const f = (d) => d.toLocaleDateString('sv-SE'), h = new Date(), d = new Date(Date.now() - dias * 86400000); return { desde: f(d), hasta: f(h) }; };
+async function descargar(formato) {
+  const { desde, hasta } = S.periodo || rangoFechas(0);
+  try {
+    const r = await fetch(`${S.server}/api/estadisticas/exportar?formato=${formato}&desde=${desde}&hasta=${hasta}`, { headers: { Authorization: 'Bearer ' + S.token } });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'No se pudo generar el reporte');
+    const blob = await r.blob(), nombre = `traslados_${desde}_${hasta}.${formato}`;
+    const file = new File([blob], nombre, { type: blob.type });
+    if (NATIVE && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: nombre }); return; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nombre; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (e) { if (e.name !== 'AbortError') toast(e.message, 5000); }
+}
+function vistaEstadisticas() {
+  const e = S.estad, p = S.periodo || rangoFechas(0), m = (s) => (s == null ? '–' : s < 60 ? s + ' s' : Math.round(s / 60) + ' min');
+  const tab = (o) => Object.entries(o || {}).map(([k, v]) => `<div class="team"><div style="flex:1">${esc(k)}</div><b>${v}</b></div>`).join('') || '<div class="meta">Sin datos</div>';
+  return `<div class="card"><b>Período</b><div class="chips"><button class="chip" data-per="0">Hoy</button><button class="chip" data-per="7">7 días</button><button class="chip" data-per="30">30 días</button></div>
+    <div class="row" style="gap:8px"><input type="date" id="p-d" value="${p.desde}"><input type="date" id="p-h" value="${p.hasta}"></div><div style="height:8px"></div><button class="btn" id="p-ok">Ver</button></div>
+    ${e ? `<div class="stats"><div class="stat"><b>${e.total}</b><span>Traslados</span></div><div class="stat"><b>${e.completados}</b><span>Completados</span></div><div class="stat"><b>${e.cancelados}</b><span>Cancelados</span></div><div class="stat"><b>${m(e.tiempos_seg.respuesta.media)}</b><span>Respuesta media</span></div><div class="stat"><b>${m(e.tiempos_seg.efectivo.media)}</b><span>Traslado efectivo</span></div></div>
+    <div class="grid2"><div class="card"><b>Por destino</b>${tab(e.por_destino)}</div><div class="card"><b>Completados por camillero</b>${tab(e.por_camillero)}</div></div>
+    <div class="card"><b>Pausas y demoras</b>${(e.pausas || []).map((x) => `<div class="team"><div style="flex:1">${esc(x.tipo === 'DEMORA' ? 'Demora' : 'Pausa')} · ${esc(x.motivo)}</div><b>${x.n}</b></div>`).join('') || '<div class="meta">Sin pausas</div>'}</div>
+    <div class="card"><b>Exportar</b><div class="hint">Los reportes no incluyen nombres, DNI ni historia clínica.</div><div class="row" style="gap:8px"><button class="btn" id="x-csv">Descargar CSV</button><button class="btn" id="x-pdf">Descargar PDF</button></div></div>` : '<div class="empty">Cargando…</div>'}`;
+}
+async function bindEstadisticas() {
+  const p = S.periodo || rangoFechas(0);
+  const ver = async () => { try { S.estad = await api(`/estadisticas?desde=${S.periodo.desde}&hasta=${S.periodo.hasta}`); } catch (e) { toast(e.message, 5000); } render(); };
+  document.querySelectorAll('[data-per]').forEach((b) => (b.onclick = () => { S.periodo = rangoFechas(Number(b.dataset.per)); ver(); }));
+  const ok = $('#p-ok'); if (ok) ok.onclick = () => { S.periodo = { desde: $('#p-d').value, hasta: $('#p-h').value }; ver(); };
+  const c = $('#x-csv'), d = $('#x-pdf'); if (c) c.onclick = () => descargar('csv'); if (d) d.onclick = () => descargar('pdf');
+  if (!S.estad) { S.periodo = p; ver(); }
+}
 function vistaDespacho(app) {
   const admin = S.user.rol === 'admin';
   if (!S.tab) S.tab = 'nuevo';
   const activos = S.traslados.filter((t) => ['EMITIDA', 'ACEPTADA', 'EN_TRASLADO', 'POSTERGADA'].includes(t.estado));
-  const tabs = [['nuevo', 'plus', 'Nuevo'], ['curso', 'bed', 'En curso'], ['equipo', 'users', 'Equipo']].concat(admin ? [['admin', 'gear', 'Admin']] : []);
-  let body = S.tab === 'nuevo' ? vistaNuevo() : S.tab === 'curso' ? vistaCurso(activos) : S.tab === 'equipo' ? vistaEquipo() : vistaAdmin();
+  const tabs = [['nuevo', 'plus', 'Nuevo'], ['curso', 'bed', 'En curso'], ['equipo', 'users', 'Equipo']].concat(S.demo ? [] : [['estad', 'list', 'Estadísticas']]).concat(admin ? [['admin', 'gear', 'Admin']] : []);
+  let body = S.tab === 'nuevo' ? vistaNuevo() : S.tab === 'curso' ? vistaCurso(activos) : S.tab === 'equipo' ? vistaEquipo() : S.tab === 'estad' ? vistaEstadisticas() : vistaAdmin();
   app.innerHTML = `${header((S.user.rol === 'admin' ? '⚙️ ' : '☎️ ') + S.user.nombre)}
     <nav class="tabs">${tabs.map(([k, i, n]) => `<button data-t="${k}" class="${S.tab === k ? 'on' : ''}">${ICON(i)}${n}${k === 'curso' && activos.length ? `<i class="bd">${activos.length}</i>` : ''}</button>`).join('')}</nav>
     <div class="wrap wide">${body}</div>`;
   app.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => { S.tab = b.dataset.t; render(); }));
   bindMenu();
-  if (S.tab === 'nuevo') bindNuevo(); if (S.tab === 'curso') bindCurso(); if (S.tab === 'admin') bindAdmin();
+  if (S.tab === 'nuevo') bindNuevo(); if (S.tab === 'curso') bindCurso(); if (S.tab === 'admin') bindAdmin(); if (S.tab === 'estad') bindEstadisticas();
 }
 function tiles() {
   const s = S.stats; if (!s) return '';
@@ -631,7 +680,7 @@ const enFiltro = (t, f) => ({ todos: ['EMITIDA', 'ACEPTADA', 'EN_TRASLADO', 'POS
 const minutos = (seg) => (seg == null ? '–' : seg < 60 ? '<1 min' : Math.round(seg / 60) + ' min');
 function accionesCurso(t) {
   const B = (k, txt, cls = 'ghost') => `<button class="btn sm ${cls}" data-${k}="${t.id}">${txt}</button>`;
-  let a = B('ev', 'Detalle');
+  let a = B('ev', 'Detalle'); if (!S.demo && (t.camillero_id || t.asignado_a)) a += B('mg', 'Mensaje');
   if (t.fase) {
     if (['PENDIENTE', 'ASIGNADO'].includes(t.fase)) a += B('as', t.fase === 'ASIGNADO' ? 'Cambiar asignación' : 'Asignar') + B('po', 'Postergar');
     if (['ACEPTADO', 'EN_CAMINO_ORIGEN', 'ORIGEN_VERIFICADO'].includes(t.fase)) a += B('ra', 'Reasignar');
@@ -659,6 +708,7 @@ function elegirCamillero(titulo, ayuda, alElegir, quitar) {
     const q = $('#cam-q'); if (q) q.onclick = () => { cerrarModal(); alElegir(null); }; });
 }
 function bindCurso() {
+  document.querySelectorAll('[data-mg]').forEach((b) => (b.onclick = () => { const t = S.traslados.find((x) => x.id == b.dataset.mg); abrirMensajes(t.id, t.camillero_id || t.asignado_a, t.camillero); }));
   document.querySelectorAll('[data-f]').forEach((b) => (b.onclick = () => { S.filtro = b.dataset.f; render(); }));
   document.querySelectorAll('[data-as]').forEach((b) => (b.onclick = () => elegirCamillero('Asignar traslado', 'Solo ese camillero lo verá como suyo hasta que lo acepte.', (id) => accion(`/traslados/${b.dataset.as}/asignar`, { camillero_id: id }), true)));
   document.querySelectorAll('[data-ra]').forEach((b) => (b.onclick = () => elegirCamillero('Reasignar traslado', 'El camillero actual aún no tiene al paciente: el traslado vuelve a quedar asignado al nuevo camillero.', (id) => id && accion(`/traslados/${b.dataset.ra}/reasignar`, { camillero_id: id }))));

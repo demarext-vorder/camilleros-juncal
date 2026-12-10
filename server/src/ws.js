@@ -76,5 +76,14 @@ module.exports = function crear(server, db, seg, origenPermitido) {
     }
   }, 20000).unref();
 
-  return { emitir, emitirTicket, cerrarSesion, cerrarUsuario, wss, total: () => clientes.size };
+  /** Envía un mensaje directo solo a las conexiones de usuarios concretos (ids) y/o de un rol. */
+  function enviarA({ ids = [], rol = null }, payload) {
+    for (const c of clientes) {
+      if (!c.auth || c.ws.readyState !== 1) continue;
+      if (!seg.sesionVigente(c.sesionId)) { c.ws.close(4001, 'sesion'); continue; }
+      const u = usuario(c.userId); if (!u) continue;
+      if (ids.includes(u.id) || (rol && u.rol === rol) || (rol === 'conmutador' && u.rol === 'admin')) c.ws.send(JSON.stringify(payload));
+    }
+  }
+  return { emitir, enviarA, emitirTicket, cerrarSesion, cerrarUsuario, wss, total: () => clientes.size };
 };
