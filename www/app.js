@@ -12,6 +12,15 @@ const plug = (n) => {
 };
 const LS = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }, del: (k) => { try { localStorage.removeItem(k); } catch {} } };
 
+/* ---- Tema: automático (sistema), claro u oscuro ---- */
+const TEMAS = { auto: 'Automático', claro: 'Claro', oscuro: 'Oscuro' };
+function aplicarTema(t) {
+  const el = document.documentElement; if (t === 'claro' || t === 'oscuro') el.dataset.tema = t; else delete el.dataset.tema;
+  const dark = t === 'oscuro' || (t !== 'claro' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+  const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = dark ? '#0B1B33' : '#17365D';
+}
+aplicarTema(LS.get('cj_tema') || 'auto');
+
 const S = {
   server: NATIVE ? LS.get('cj_server') || '' : '',
   token: null, user: null, ws: null,
@@ -130,11 +139,37 @@ async function escanear(titulo, demoCode) {
     try {
       const { available } = await BS.isGoogleBarcodeScannerModuleAvailable();
       if (!available) { await BS.installGoogleBarcodeScannerModule(); toast('Instalando módulo de escaneo de Google… reintentá en unos segundos', 6000); return null; }
+      try { const v = await escanearConLinterna(titulo, BS); return v; } catch (e) { /* sin permiso o sin soporte: respaldo al escáner de Google */ if (e && e.message === 'CANCELADO') return null; }
       const { barcodes } = await BS.scan({ formats: [] });
       return barcodes && barcodes[0] ? barcodes[0].rawValue : null;
     } catch (e) { if (!/cancel/i.test(String(e && e.message))) toast('No se pudo abrir la cámara: ' + (e.message || e)); return null; }
   }
   return codigoManual(titulo + ' (modo prueba)');
+}
+/** Escáner propio sobre la cámara, con linterna. Si algo falla, escanear() usa el escáner de Google como respaldo. */
+async function escanearConLinterna(titulo, BS) {
+  const perm = await BS.requestPermissions(); if (!perm || perm.camera !== 'granted') throw new Error('SIN_PERMISO');
+  return new Promise(async (res, rej) => {
+    let fin = false; const hs = [];
+    const ui = document.createElement('div');
+    ui.innerHTML = `<div class="scanhead"><b>${esc(titulo)}</b><small>Apuntá al código dentro del recuadro</small></div>
+      <div class="scanov" style="background:transparent;pointer-events:none"><div class="scanbox"><i></i><i></i><i></i><i></i><div class="line"></div></div></div>
+      <div class="scanbar"><button class="btn" id="sc-luz">🔦 Linterna</button><button class="btn" id="sc-no">Cancelar</button></div>`;
+    const cerrar = async (v, err) => {
+      if (fin) return; fin = true;
+      for (const h of hs) { try { await h.remove(); } catch (e) { /* ya liberado */ } }
+      try { await BS.stopScan(); } catch (e) { /* ya detenido */ }
+      document.body.classList.remove('barcode-scanner-active'); ui.remove(); err ? rej(err) : res(v);
+    };
+    try {
+      const alLeer = (e) => { const b = (e.barcodes || [e.barcode])[0]; if (b && b.rawValue) { navigator.vibrate && navigator.vibrate(120); cerrar(b.rawValue); } };
+      for (const ev of ['barcodesScanned', 'barcodeScanned']) { try { hs.push(await BS.addListener(ev, alLeer)); } catch (e) { /* evento no disponible en esta versión */ } }
+      document.body.classList.add('barcode-scanner-active'); document.body.appendChild(ui);
+      $('#sc-no').onclick = () => cerrar(null, new Error('CANCELADO'));
+      $('#sc-luz').onclick = async () => { try { await BS.toggleTorch(); } catch (e) { toast('Este teléfono no permite usar la linterna'); } };
+      await BS.startScan({ formats: [] });
+    } catch (e) { cerrar(null, e); }
+  });
 }
 function escaneoSimulado(titulo, code) {
   return new Promise((res) => {
@@ -253,11 +288,13 @@ function bindMenu() {
   const m = $('#menu'); if (!m) return;
   m.onclick = () => modal(`<h3>${esc(S.user.nombre)}</h3><p class="hint">Rol: ${esc(S.user.rol)} · usuario ${esc(S.user.usuario)}</p>
     <button class="btn ghost" id="m-pin">🔒 Cambiar mi PIN</button><div style="height:8px"></div>
+    <label style="margin-top:0">Apariencia</label><div class="chips" id="m-tema">${Object.entries(TEMAS).map(([k, v]) => `<button class="chip ${(LS.get('cj_tema') || 'auto') === k ? 'on' : ''}" data-tema="${k}">${v}</button>`).join('')}</div><div style="height:8px"></div>
     ${NATIVE ? '<button class="btn ghost" id="m-test">🔔 Probar alarma con el teléfono bloqueado</button><div style="height:8px"></div>' : ''}
     ${NATIVE && !S.demo ? '<button class="btn ghost" id="m-srv">🌐 Servidor</button><div style="height:8px"></div>' : ''}
     <button class="btn red" id="m-out">${S.demo ? 'Salir de la demo' : 'Cerrar sesión'}</button>`, () => {
     $('#m-out').onclick = () => { cerrarModal(); S.demo ? salirDemo() : salir(); };
     $('#m-pin').onclick = cambiarPin;
+    document.querySelectorAll('#m-tema [data-tema]').forEach((b) => (b.onclick = () => { LS.set('cj_tema', b.dataset.tema); aplicarTema(b.dataset.tema); document.querySelectorAll('#m-tema .chip').forEach((x) => x.classList.toggle('on', x === b)); }));
     const tb = $('#m-test'); if (tb) tb.onclick = async () => { try { await plug('Alerta').probar({ segundos: 10 }); cerrarModal(); toast('Bloqueá el teléfono ahora: sonará en 10 segundos', 6000); } catch (e) { toast('No se pudo programar la prueba: ' + (e.message || e), 6000); } };
     const s = $('#m-srv'); if (s) s.onclick = () => { cerrarModal(); salir(); S.server = ''; LS.del('cj_server'); render(); };
   });
@@ -442,7 +479,7 @@ function vistaMiTraslado(t) {
   if (paso === 1) return `${steps}<div class="big-instr"><small>Paso 1 · Buscar al paciente</small><b>${esc(t.origen || '—')}</b></div>
     ${cardTraslado(t, { compact: true })}${err}
     <button class="btn big green" id="scan-pac">${ICON('camera')} ESCANEAR PULSERA</button>
-    <div class="row" style="justify-content:center;margin:2px 0 10px"><button class="link" id="man-pac">Ingresar código a mano</button><button class="link" id="liberar" style="color:#9b1c1c">Devolver traslado</button></div>`;
+    <div class="row" style="justify-content:center;margin:2px 0 10px"><button class="link" id="man-pac">Ingresar código a mano</button><button class="link peligro" id="liberar">Devolver traslado</button></div>`;
   return `${steps}<div class="ok">✔ Paciente verificado: ${esc(t.paciente)}</div><div class="big-instr"><small>Paso 2 · Llevar a</small><b>${esc(t.destino)}</b></div>${t.cancelacion_solicitada_en ? (t.cancelacion_resuelta_en ? '<div class="ok">Entrega confirmada. Esperando la confirmación del conmutador.</div>' : '<div class="err">⚠ El conmutador pidió cancelar este traslado. Dejá al paciente en un lugar seguro, con personal a cargo, y confirmá la entrega.</div><button class="btn big red" id="res-canc">CONFIRMAR ENTREGA DEL PACIENTE</button>') : ''}${err}
     <button class="btn big green" id="scan-dest">${ICON('scan')} ESCANEAR QR DEL DESTINO</button>
     <div class="row" style="justify-content:center;margin:2px 0 10px"><button class="link" id="man-dest">Ingresar código a mano</button></div>
@@ -472,13 +509,13 @@ function vistaCircuito(t) {
     const k = t.proximo_paso, lista = `<div class="chips">${(t.pasos || []).map((p) => `<span class="chip ${p.hecho ? 'on' : ''}">${p.hecho ? '✔ ' : ''}${esc(p.etiqueta)}</span>`).join('')}</div>`;
     if (k === 'medio' || k === 'origen') return `${lista}<div class="big-instr"><small>${PASO_TXT[k][0]}</small><b>${esc(k === 'origen' ? (t.origen || '—') : (t.medio_transporte || '—'))}</b></div>${cardTraslado(t, { compact: true })}${err}
       <button class="btn big green" id="scan-paso" data-paso="${k}">${ICON('camera')} ${PASO_TXT[k][1]}</button>
-      <div class="row" style="justify-content:center;margin:2px 0 10px">${pausar}<button class="link" id="liberar" style="color:#9b1c1c">Devolver traslado</button></div>`;
+      <div class="row" style="justify-content:center;margin:2px 0 10px">${pausar}<button class="link peligro" id="liberar">Devolver traslado</button></div>`;
     if (k === 'accesorios') return `${lista}<div class="ok">✔ Paciente verificado: ${esc(t.paciente)}</div><div class="big-instr"><small>Verificá los accesorios antes de salir</small></div>${err}
       ${(t.accesorios || []).map((a) => `<div class="card row"><b style="flex:1">${esc(a.nombre)}</b>${a.verificado ? '<span class="ok">✔</span>' : `<button class="btn" data-acc="${a.id}" data-req="${a.requiere_verificacion ? 1 : 0}">${a.requiere_verificacion ? 'Escanear' : 'Confirmar'}</button>`}</div>`).join('')}
       <div class="row" style="justify-content:center">${pausar}</div>`;
     if (k === 'paciente') return `${lista}<div class="big-instr"><small>Buscar al paciente</small><b>${esc(t.origen || '—')}</b></div>${cardTraslado(t, { compact: true })}${err}
       <button class="btn big green" id="scan-pac">${ICON('camera')} ESCANEAR PULSERA</button>
-      <div class="row" style="justify-content:center;margin:2px 0 10px"><button class="link" id="man-pac">Ingresar código a mano</button>${pausar}<button class="link" id="liberar" style="color:#9b1c1c">Devolver traslado</button></div>`;
+      <div class="row" style="justify-content:center;margin:2px 0 10px"><button class="link" id="man-pac">Ingresar código a mano</button>${pausar}<button class="link peligro" id="liberar">Devolver traslado</button></div>`;
   }
   if (t.fase === 'PACIENTE_VERIFICADO' && t.proximo_paso === 'accesorios') return null;
   return null;
@@ -587,7 +624,7 @@ function bindNuevo() {
 }
 function vistaCurso(activos) {
   const fin = S.traslados.filter((t) => ['COMPLETADA', 'CANCELADA'].includes(t.estado));
-  const tarj = (t) => cardTraslado(t, { extra: `<div class="row" style="margin-top:8px"><span class="meta">${t.camillero ? '' : '<b style="color:#8a5a00">${AV()} Esperando camillero…</b>'}${t.aceptado_en ? 'Aceptó ' + hora(t.aceptado_en) : ''}</span><span class="sp"></span>
+  const tarj = (t) => cardTraslado(t, { extra: `<div class="row" style="margin-top:8px"><span class="meta">${t.camillero ? '' : '<b style="color:var(--amber)">${AV()} Esperando camillero…</b>'}${t.aceptado_en ? 'Aceptó ' + hora(t.aceptado_en) : ''}</span><span class="sp"></span>
     <button class="btn sm ghost" data-ev="${t.id}">Detalle</button>${['EMITIDA', 'ACEPTADA'].includes(t.estado) ? `<button class="btn sm red" data-cn="${t.id}">Cancelar</button>` : ''}${t.estado === 'EN_TRASLADO' ? (t.cancelacion_resuelta_en ? `<button class="btn sm red" data-cc="${t.id}">Confirmar recepción</button>` : t.cancelacion_solicitada_en ? '<span class="meta">Cancelación solicitada…</span>' : `<button class="btn sm red" data-sc="${t.id}">Solicitar cancelación</button>`) : ''}</div>` });
   return `${tiles()}<h3 style="margin:4px 0 10px">En curso (${activos.length})</h3><div class="grid2"><div>${activos.filter((_, i) => i % 2 === 0).map(tarj).join('')}</div><div>${activos.filter((_, i) => i % 2).map(tarj).join('')}</div></div>
     ${activos.length ? '' : `<div class="empty">${bigIco('coffee')}No hay traslados en curso.</div>`}
