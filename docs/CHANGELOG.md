@@ -18,4 +18,8 @@
   - **Corrección real de un bug de respaldos:** pedir dos respaldos dentro del mismo minuto devolvía en silencio el archivo viejo, sin los datos nuevos (lo encontró una prueba de restauración real, no una revisión de código). Ahora cada respaldo tiene nombre único garantizado y el orden alfabético de los archivos coincide con el orden real en que se crearon, así la rotación (`BACKUP_KEEP`) borra siempre los más viejos.
   - Se probó de punta a punta, contra una base real: crear respaldos, rotarlos, "romper" la base activa, restaurar con `restaurar.js` tal como lo haría un operador, y confirmar que el dato sigue ahí después de reiniciar el servidor.
   - Pull Request #1 abierto (`feature/camilleros-v2` → `main`) con los respaldos correspondientes ya creados.
-- La v1 permanece en `main`, sin cambios; la fusión final queda para que la apruebes vos desde el Pull Request.
+- **Fase 10.3:**
+  - Pull Request #1 fusionado a `main`: la v2 reemplaza a la v1 como rama principal. Ramas de respaldo (`respaldo/main-v1`, `respaldo/feature-camilleros-v2-pre-merge`) conservadas.
+  - Revisión de seguridad puntual: headers de seguridad (CSP, X-Frame-Options, X-Content-Type-Options, HSTS) ya presentes; autenticación por token Bearer (sin cookies de sesión, por lo que no aplica CSRF clásico); `npm audit` sin vulnerabilidades reportadas.
+  - Nueva documentación: `docs/CHECKLIST-PRUEBAS-FISICAS.md` (guía paso a paso para probar cámara/QR, push, actualización y modo sin conexión en un teléfono real) y `docs/PENDIENTES.md` (lista de tareas pendientes del plan 2.1, como documento y no solo en el chat).
+- La v1 queda conservada en la rama `respaldo/main-v1`; `main` es ahora la v2.
