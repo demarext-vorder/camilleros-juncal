@@ -28,6 +28,7 @@ const S = {
   alertados: new Set(), conectado: false, admin: 'usuarios',
   form: { pac: null, destino: '', destinos: [], idaVuelta: false, origenLugar: '', medio: '', accesorios: [], prioridad: 'normal', req: [], nota: '', origen: '' },
   scanErr: '', nota: '', demo: false, embed: false, intro: false, introIdx: 0,
+  vistaDiag: false, // Fase 2.2: pantalla de diagnóstico de conexión (ver vistaDiagnostico)
 };
 /* Sesión: en Android se guarda cifrada (Keystore); en el navegador, solo mientras dure la pestaña. Nunca en localStorage. */
 const Sesion = {
@@ -83,7 +84,7 @@ async function api(path, method = 'GET', body) {
   }
   let r;
   try {
-    r = await fetch(S.server + '/api' + path, { method, headers: { 'Content-Type': 'application/json', ...(S.token ? { Authorization: 'Bearer ' + S.token } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    r = await fetch(UrlBuilder.urlApi(S.server, path), { method, headers: { 'Content-Type': 'application/json', ...(S.token ? { Authorization: 'Bearer ' + S.token } : {}) }, body: body ? JSON.stringify(body) : undefined });
   } catch { S.conectado = false; throw new Error('Sin conexión con el servidor'); }
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && S.token && path !== '/login') { salir(true); throw new Error('Sesión vencida'); }
@@ -229,8 +230,8 @@ async function conectarWS() {
   let ticket;
   try { ticket = (await api('/ws-ticket', 'POST')).ticket; } catch { if (S.token) reintentarWS(); return; }
   if (!S.token) return;
-  const base = (S.server || location.origin).replace(/^http/, 'ws');
-  const ws = new WebSocket(`${base}/ws`); S.ws = ws;
+  const wsUrl = S.server ? UrlBuilder.urlWs(S.server) : `${location.origin.replace(/^http/, 'ws')}/ws`;
+  const ws = new WebSocket(wsUrl); S.ws = ws;
   ws.onopen = () => ws.send(JSON.stringify({ tipo: 'auth', ticket }));
   ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.tipo === 'listo') { S.conectado = true; wsEspera = 1000; cargar(); pintarEstado(); vaciarCola(); registrarPush(); } else onMensaje(m); };
   ws.onclose = (e) => { S.conectado = false; pintarEstado(); if (S.token && e.code !== 4001) reintentarWS(); else if (S.token) api('/me').catch(() => {}); };
@@ -299,6 +300,7 @@ function render(soft) {
   const app = $('#app');
   const ae = document.activeElement;
   if (soft && ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && app.contains(ae)) return; // no pisar lo que se está escribiendo
+  if (S.vistaDiag) return vistaDiagnostico(app);
   if (S.intro) return vistaIntro(app);
   if (S.perm && NATIVE && !S.demo) return vistaPermisos(app);
   if (!S.demo && NATIVE && !S.server) return vistaServidor(app);
@@ -334,19 +336,95 @@ function cambiarPin() {
   });
 }
 
-/* ----- Servidor (solo APK) ----- */
+/* ----- Servidor (solo APK) — Fase 2.2: tres modalidades claramente diferenciadas ----- */
 function vistaServidor(app) {
+  const modo = Conexion.modoActual();
+  const inst = Conexion.institucional();
   app.innerHTML = `<div class="login"><div class="logo"><img src="logo.svg" alt=""><h1>Camilleros Juncal</h1><p>Primera configuración</p></div>
-    <label>Dirección del servidor de traslados</label><input id="srv" inputmode="url" placeholder="https://traslados.sanatorio.com" value="${esc(S.server)}">
-    <p class="hint">La da el área de sistemas. Ejemplo: https://traslados.sanatorio.com</p><div style="height:10px"></div>
-    <div id="e"></div><button class="btn" id="go">Guardar y continuar</button>
-    <div class="row" style="justify-content:center;flex-wrap:wrap"><button class="link" id="s-demo">🎬 Probar demo sin servidor</button><button class="link" id="s-how">ℹ️ ¿Cómo funciona?</button></div></div>`;
+    <div class="chips" style="justify-content:center;margin-bottom:10px">
+      <button class="chip ${modo === Conexion.MODOS.PROPIO ? 'on' : ''}" data-modo="${Conexion.MODOS.PROPIO}">🏥 Servidor propio</button>
+      <button class="chip ${modo === Conexion.MODOS.INSTITUCIONAL ? 'on' : ''}" data-modo="${Conexion.MODOS.INSTITUCIONAL}">🏛 Institucional (en prueba)</button>
+    </div>
+    <div id="modo-caja"></div>
+    <div class="row" style="justify-content:center;flex-wrap:wrap;margin-top:6px"><button class="link" id="s-demo">🎬 Probar demo sin servidor</button><button class="link" id="s-how">ℹ️ ¿Cómo funciona?</button><button class="link" id="s-diag">🩺 Diagnóstico de conexión</button></div></div>`;
   $('#s-demo').onclick = elegirDemo; $('#s-how').onclick = () => { S.intro = true; S.introIdx = 0; render(); };
-  $('#go').onclick = async () => {
-    const v = $('#srv').value.trim().replace(/\/+$/, ''); if (!(window.CJ_HTTP ? /^https?:\/\//i : /^https:\/\//i).test(v)) return ($('#e').innerHTML = '<div class="err">La dirección debe empezar con https:// (conexión segura).</div>');
-    try { const r = await fetch(v + '/api/health'); if (!r.ok) throw 0; S.server = v; LS.set('cj_server', v); render(); }
-    catch { $('#e').innerHTML = '<div class="err">No se pudo conectar. Revisá la dirección y que el celular esté en la red del sanatorio.</div>'; }
+  $('#s-diag').onclick = () => { S.vistaDiag = true; render(); };
+  document.querySelectorAll('[data-modo]').forEach((b) => (b.onclick = () => { Conexion.setModo(b.dataset.modo); render(); }));
+
+  const caja = $('#modo-caja');
+  if (modo === Conexion.MODOS.INSTITUCIONAL) {
+    caja.innerHTML = `<div class="card" style="margin-bottom:10px"><b>⚠ Modo institucional — todavía en prueba</b>
+      <p class="hint">Esta modalidad es para comprobar la conexión con el sistema del sanatorio mientras se define el contrato oficial con Sistemas. <b>No se puede usar para trabajar con pacientes reales</b> hasta que ese contrato esté confirmado y autorizado.</p></div>
+      <label>Dirección del servidor institucional</label><input id="inst-url" inputmode="url" placeholder="https://servidor-institucional.sanatorio.com.ar" value="${esc(inst.url)}">
+      <label>Puerto (opcional, si no va incluido en la dirección)</label><input id="inst-puerto" inputmode="numeric" value="${esc(inst.puerto)}">
+      <label>Perfil de integración</label><input id="inst-perfil" placeholder="ej. pruebas, homologación" value="${esc(inst.perfil)}">
+      <label>Método de autenticación autorizado (lo define Sistemas)</label><input id="inst-auth" placeholder="aún no definido" value="${esc(inst.auth)}">
+      <p class="hint">Última comprobación: ${inst.ultimaComprobacion ? hace(inst.ultimaComprobacion) : 'nunca'} ${inst.compatibilidad ? `· Compatibilidad: ${inst.compatibilidad === 'si' ? '✔ sí' : '✘ no'}` : ''}</p>
+      <div id="e"></div><div class="row"><button class="btn ghost" id="inst-probar">Comprobar conexión</button></div>`;
+    $('#inst-probar').onclick = async () => {
+      const url = $('#inst-url').value.trim(), puerto = $('#inst-puerto').value.trim();
+      const direccion = puerto && !/:\d+/.test(url) ? url.replace(/\/+$/, '') + ':' + puerto : url;
+      Conexion.guardarInstitucional({ url, puerto, perfil: $('#inst-perfil').value.trim(), auth: $('#inst-auth').value.trim() });
+      $('#e').innerHTML = '<p class="hint">Comprobando…</p>';
+      const r = await Conexion.diagnosticar(direccion);
+      Conexion.registrarResultadoInstitucional(r);
+      $('#e').innerHTML = `<div class="${r.ok ? 'hint' : 'err'}">${r.ok ? '✔' : '⚠'} ${esc(r.titulo)}${r.solucion ? ' — ' + esc(r.solucion) : ''}</div>
+        <button class="link" id="ver-diag" style="width:100%">Ver diagnóstico completo</button>`;
+      $('#ver-diag').onclick = () => { S.vistaDiag = true; render(); };
+    };
+  } else {
+    caja.innerHTML = `<label>Dirección del servidor de traslados</label><input id="srv" inputmode="url" placeholder="https://traslados.sanatorio.com" value="${esc(S.server)}">
+      <p class="hint">La da el área de sistemas. Ejemplo: https://traslados.sanatorio.com</p><div style="height:10px"></div>
+      <div id="e"></div><button class="btn" id="go">Guardar y continuar</button>`;
+    $('#go').onclick = async () => {
+      const v = UrlBuilder.validar($('#srv').value, { permitirHttp: window.CJ_HTTP });
+      if (!v.valido) return ($('#e').innerHTML = `<div class="err">${esc(v.mensaje)}</div>`);
+      $('#e').innerHTML = '<p class="hint">Conectando…</p>';
+      const r = await Conexion.diagnosticar(v.base);
+      if (r.ok) { S.server = v.base; LS.set('cj_server', v.base); render(); return; }
+      $('#e').innerHTML = `<div class="err">⚠ ${esc(r.titulo)}${r.solucion ? ' — ' + esc(r.solucion) : ''}</div>
+        <button class="link" id="ver-diag" style="width:100%">Ver diagnóstico completo</button>`;
+      $('#ver-diag').onclick = () => { S.server = ''; LS.del('cj_server'); Conexion.guardarInstitucional({}); S.vistaDiag = true; S._diagPendiente = v.base; render(); };
+    };
+  }
+}
+
+/* ----- Diagnóstico de conexión (Fase 2.2) ----- */
+let _ultimoDiagnostico = null;
+function vistaDiagnostico(app) {
+  const modo = Conexion.modoActual();
+  const inst = Conexion.institucional();
+  const direccion = S._diagPendiente || (modo === Conexion.MODOS.INSTITUCIONAL ? inst.url : S.server) || '';
+  app.innerHTML = `<div class="login"><div class="logo"><h1>Diagnóstico de conexión</h1></div>
+    <label>Dirección a comprobar</label><input id="diag-url" inputmode="url" value="${esc(direccion)}">
+    <p class="hint">Modalidad: ${modo === Conexion.MODOS.INSTITUCIONAL ? 'Servidor institucional (en prueba)' : 'Servidor propio'}</p>
+    <div id="res">${_ultimoDiagnostico ? pintarDiagnostico(_ultimoDiagnostico, direccion) : '<p class="hint">Todavía no se comprobó esta dirección.</p>'}</div>
+    <div class="row" style="flex-wrap:wrap"><button class="btn" id="d-check">Comprobar conexión</button><button class="btn ghost" id="d-retry">Reintentar</button></div>
+    <div class="row" style="flex-wrap:wrap;margin-top:8px"><button class="link" id="d-cambiar">Cambiar servidor</button><button class="link" id="d-copiar">Copiar diagnóstico</button><button class="link" id="d-volver">Volver</button></div></div>`;
+  const comprobar = async () => {
+    const u = $('#diag-url').value.trim(); $('#res').innerHTML = '<p class="hint">Comprobando…</p>';
+    _ultimoDiagnostico = await Conexion.diagnosticar(u);
+    if (modo === Conexion.MODOS.INSTITUCIONAL) Conexion.registrarResultadoInstitucional(_ultimoDiagnostico);
+    $('#res').innerHTML = pintarDiagnostico(_ultimoDiagnostico, u);
   };
+  $('#d-check').onclick = comprobar; $('#d-retry').onclick = comprobar;
+  $('#d-cambiar').onclick = () => { S.vistaDiag = false; S._diagPendiente = null; render(); };
+  $('#d-volver').onclick = () => { S.vistaDiag = false; S._diagPendiente = null; render(); };
+  $('#d-copiar').onclick = async () => {
+    if (!_ultimoDiagnostico) return toast('Primero comprobá la conexión');
+    const texto = Conexion.textoDiagnostico(_ultimoDiagnostico, { modo, direccion: $('#diag-url').value.trim() });
+    try { await navigator.clipboard.writeText(texto); toast('Diagnóstico copiado ✔'); } catch { toast('No se pudo copiar'); }
+  };
+}
+function pintarDiagnostico(r, direccion) {
+  const estado = (v) => v == null ? '<span class="chip">indeterminado</span>' : v ? '<span class="chip">✔ sí</span>' : '<span class="chip warn">✘ no</span>';
+  return `<div class="card">
+    <div class="meta">Dirección: <b>${esc(direccion || '—')}</b></div>
+    <div class="meta">Conectividad: ${estado(r.conectividad)} · Compatibilidad: ${estado(r.compatible)}</div>
+    ${r.codigoHttp ? `<div class="meta">Código HTTP: <b>${r.codigoHttp}</b></div>` : ''}
+    <div class="meta">Tiempo de respuesta: ${r.tiempoMs} ms</div>
+    <div class="pname" style="font-size:16px;margin-top:6px">${esc(r.titulo)}</div>
+    ${r.solucion ? `<p class="hint">${esc(r.solucion)}</p>` : ''}</div>`;
 }
 
 /* ----- Login ----- */
@@ -623,7 +701,7 @@ const rangoFechas = (dias) => { const f = (d) => d.toLocaleDateString('sv-SE'), 
 async function descargar(formato) {
   const { desde, hasta } = S.periodo || rangoFechas(0);
   try {
-    const r = await fetch(`${S.server}/api/estadisticas/exportar?formato=${formato}&desde=${desde}&hasta=${hasta}`, { headers: { Authorization: 'Bearer ' + S.token } });
+    const r = await fetch(`${UrlBuilder.urlApi(S.server, '/estadisticas/exportar')}?formato=${formato}&desde=${desde}&hasta=${hasta}`, { headers: { Authorization: 'Bearer ' + S.token } });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'No se pudo generar el reporte');
     const blob = await r.blob(), nombre = `traslados_${desde}_${hasta}.${formato}`;
     const file = new File([blob], nombre, { type: blob.type });
