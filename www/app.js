@@ -693,12 +693,20 @@ function vistaNuevo() {
 }
 function bindNuevo() {
   const F = S.form;
-  const q = $('#q'); let tm;
-  if (q) q.oninput = () => { clearTimeout(tm); tm = setTimeout(async () => {
+  const q = $('#q'); let tm, busqId = 0;
+  if (q) q.oninput = () => { clearTimeout(tm); const yo = ++busqId; tm = setTimeout(async () => {
     if (q.value.trim().length < 2) return ($('#res').innerHTML = '');
     const r = await api('/pacientes?q=' + encodeURIComponent(q.value.trim())).catch(() => []);
+    if (yo !== busqId) return; // llegó una búsqueda más nueva mientras esperábamos esta: no pisarla
     $('#res').innerHTML = r.map((p) => `<button class="pick" data-p='${esc(JSON.stringify(p))}'><b>${esc(p.nombre)}</b><div class="meta">DNI ${esc(p.dni)} · ${esc(p.sector || '')} cama ${esc(p.cama || '—')}</div></button>`).join('') || '<div class="hint">Sin resultados</div>';
-    document.querySelectorAll('.pick').forEach((b) => (b.onclick = () => { F.pac = JSON.parse(b.dataset.p); F.origen = ''; if (F.pac.oxigeno && !F.req.includes('Oxígeno')) F.req.push('Oxígeno'); if (F.pac.aislamiento && !F.req.includes('Aislamiento')) F.req.push('Aislamiento'); render(); }));
+    document.querySelectorAll('.pick').forEach((b) => (b.onclick = () => {
+      F.pac = JSON.parse(b.dataset.p); F.origen = '';
+      // Al cambiar de paciente se reinician los requerimientos propios del anterior (no los que haya tildado el conmutador a mano);
+      // los del nuevo paciente se agregan solos, igual que antes.
+      F.req = F.req.filter((r) => r !== 'Oxígeno' && r !== 'Aislamiento');
+      if (F.pac.oxigeno) F.req.push('Oxígeno'); if (F.pac.aislamiento) F.req.push('Aislamiento');
+      render();
+    }));
   }, 250); };
   const x = $('#pac-x'); if (x) x.onclick = () => { F.pac = null; render(); };
   const keep = () => {

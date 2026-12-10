@@ -67,6 +67,22 @@ test('estadísticas y exportación: tiempos, CSV seguro, PDF válido y sin datos
   assert.ok((await s.api('/auditoria', { token: adm })).body.some((a) => a.tipo === 'EXPORTACION'), 'la exportación queda auditada');
 });
 
+test('estadísticas: un traslado de ida y vuelta con pausa mide el tiempo total correctamente (no por cada parada)', async (t) => {
+  const s = await lanzar({ MODO: 'demo' }); t.after(s.parar);
+  const { cm, c1, pac, por } = await base(s);
+  const guardia = por('Guardia'), tomo = por('Tomografía');
+  const tr = (await s.api('/traslados', { metodo: 'POST', token: cm, cuerpo: { paciente_id: pac.id, destinos: [tomo.id], ida_y_vuelta: true, origen_lugar_id: guardia.id } })).body;
+  assert.equal(tr.destinos_total, 2, 'ida y vuelta cuenta como 2 paradas');
+  await post(s, c1, tr.id, 'aceptar'); await post(s, c1, tr.id, 'verificar', { paso: 'paciente', codigo: PULSERA });
+  await post(s, c1, tr.id, 'pausar', { motivo: 'OTRO', observacion: 'demora' }); await post(s, c1, tr.id, 'reanudar');
+  await post(s, c1, tr.id, 'completar', { codigo: tomo.codigo }); // primera parada
+  await new Promise((r) => setTimeout(r, 1100));
+  await post(s, c1, tr.id, 'completar', { codigo: guardia.codigo }); // vuelta al origen: recién ahí termina
+  const st = (await s.api('/estadisticas', { token: cm })).body;
+  assert.equal(st.completados, 1, 'se cuenta una sola vez, no una por cada parada');
+  assert.ok(st.tiempos_seg.efectivo.media >= 1, 'el tiempo efectivo cubre el circuito completo (hasta la vuelta), no solo el primer tramo');
+});
+
 test('CSV: las celdas que empiezan con = + - @ se neutralizan (inyección de fórmulas)', async (t) => {
   const s = await lanzar({ MODO: 'demo' }); t.after(s.parar);
   const { cm, adm } = await base(s);
