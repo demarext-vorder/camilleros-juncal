@@ -25,6 +25,11 @@ const Demo = (() => {
       [4, '9876543', 'HC-10262', 'Rodríguez, Hugo Alberto', '306-A', 'Internación 3° piso', '987654301', 0, 0, 'camilla'],
       [5, '27111222', 'HC-10270', 'Acosta, Lidia', 'GUA-02', 'Guardia', '2711122201', 0, 0, 'silla'],
     ].map(([id, dni, historia, nombre, cama, sector, pulsera, aislamiento, oxigeno, movilidad]) => ({ id, dni, historia, nombre, cama, sector, pulsera, aislamiento, oxigeno, movilidad })),
+    // Catálogos de la Fase 9: medio de transporte y accesorios/cuidados estructurados (antes solo texto libre en "requisitos").
+    medios_transporte: [[1, 'Camilla'], [2, 'Silla de ruedas'], [3, 'Cama con monitor'], [4, 'Ambulancia interna']]
+      .map(([id, nombre]) => ({ id, nombre, activo: 1 })),
+    accesorios: [[1, 'Oxígeno portátil', 0], [2, 'Bomba de infusión', 0], [3, 'Monitor de signos vitales', 0], [4, 'Aislamiento', 0], [5, 'Hemoderivados', 1]]
+      .map(([id, nombre, requiere_verificacion]) => ({ id, nombre, requiere_verificacion, activo: 1 })),
     traslados: [], eventos: [],
   });
   let st = null;
@@ -36,8 +41,12 @@ const Demo = (() => {
   const usr = (id) => st.usuarios.find((u) => u.id === id);
   const pub = (u) => ({ id: u.id, usuario: u.usuario, nombre: u.nombre, rol: u.rol, en_turno: !!u.en_turno });
   const full = (t) => { const p = st.pacientes.find((x) => x.id === t.paciente_id), l = st.lugares.find((x) => x.id === t.destino_id);
+    const medio = t.medio_transporte_id ? st.medios_transporte.find((x) => x.id === t.medio_transporte_id) : null;
+    const origenLugar = t.origen_lugar_id ? st.lugares.find((x) => x.id === t.origen_lugar_id) : null;
     return { ...t, paciente: p.nombre, dni: p.dni, historia: p.historia, cama: p.cama, paciente_sector: p.sector, aislamiento: p.aislamiento, oxigeno: p.oxigeno, movilidad: p.movilidad,
-      destino: l.nombre, destino_codigo: l.codigo, camillero: t.camillero_id ? usr(t.camillero_id).nombre : null, emisor: t.emitido_por ? usr(t.emitido_por).nombre : null }; };
+      destino: l.nombre, destino_codigo: l.codigo, camillero: t.camillero_id ? usr(t.camillero_id).nombre : null, emisor: t.emitido_por ? usr(t.emitido_por).nombre : null,
+      medio_transporte: medio ? medio.nombre : null, origen_lugar: origenLugar ? origenLugar.nombre : null,
+      accesorios: (t.accesorios_ids || []).map((id) => st.accesorios.find((a) => a.id === id)).filter(Boolean).map((a) => ({ id: a.id, nombre: a.nombre, requiere_verificacion: !!a.requiere_verificacion, verificado: false })) }; };
   const ev = (id, u, tipo, detalle) => st.eventos.push({ id: st.eventos.length + 1, traslado_id: id, ts: now(), usuario: u, tipo, detalle: detalle || null });
   const emit = (tipo, traslado, extra = {}) => { const m = { tipo, traslado: traslado ? full(traslado) : null, ...extra };
     bc && bc.postMessage(m); listener && setTimeout(() => listener(m), 30); };
@@ -58,8 +67,11 @@ const Demo = (() => {
     if (p === '/pin') return { ok: true };
     if (p === '/turno') { me.en_turno = body.en_turno ? 1 : 0; save(); emit('equipo', null); return { en_turno: !!me.en_turno }; }
     if (p === '/equipo') return st.usuarios.filter((u) => u.rol === 'camillero').map((u) => ({ id: u.id, nombre: u.nombre, en_turno: !!u.en_turno,
+      // En la demo no hay una conexión real que se pueda perder: todos los de turno figuran conectados (nunca "⚠ Sin conexión" sin motivo).
+      conectado: true,
       ocupado: st.traslados.some((t) => t.camillero_id === u.id && ['ACEPTADA', 'EN_TRASLADO'].includes(t.estado)) }));
     if (p === '/lugares') return st.lugares;
+    if (p === '/catalogos') return { medios_transporte: st.medios_transporte, accesorios: st.accesorios };
     if (p === '/pacientes') { const s = (q.get('q') || '').toLowerCase(); return st.pacientes.filter((x) => [x.nombre, x.dni, x.cama, x.historia].some((v) => String(v).toLowerCase().includes(s))); }
     if (p === '/estadisticas') { const T = st.traslados; const min = (a, b) => (new Date(b) - new Date(a)) / 60000; const avg = (a) => (a.length ? Math.round((a.reduce((x, y) => x + y, 0) / a.length) * 10) / 10 : null);
       return { total: T.length, completados: T.filter((t) => t.estado === 'COMPLETADA').length, pendientes: T.filter((t) => t.estado === 'EMITIDA').length,
@@ -74,10 +86,23 @@ const Demo = (() => {
       return r.map(full);
     }
     if (p === '/traslados' && method === 'POST') {
-      const pa = st.pacientes.find((x) => x.id === body.paciente_id), l = st.lugares.find((x) => x.id === body.destino_id);
-      if (!pa || !l) err('Paciente o destino inválido', 400);
+      const pa = st.pacientes.find((x) => x.id === body.paciente_id);
+      // Fase 9: la interfaz manda "destinos" (array ordenado, el primero es el destino principal), ya no "destino_id" suelto.
+      const idsDestinos = (Array.isArray(body.destinos) && body.destinos.length ? body.destinos : [body.destino_id]).map(Number);
+      const lugaresDestino = idsDestinos.map((id) => st.lugares.find((x) => x.id === id));
+      if (!pa || !idsDestinos.length || lugaresDestino.some((l) => !l)) err('Paciente o destino inválido', 400);
       if (st.traslados.some((t) => t.paciente_id === pa.id && activos.includes(t.estado))) err('Ese paciente ya tiene un traslado en curso');
-      const t = { id: st.seq++, paciente_id: pa.id, origen: body.origen || [pa.sector, pa.cama].filter(Boolean).join(' · '), destino_id: l.id, prioridad: body.prioridad === 'urgente' ? 'urgente' : 'normal',
+      const idaYVuelta = body.ida_y_vuelta === true;
+      const origenLugarId = body.origen_lugar_id ? Number(body.origen_lugar_id) : null;
+      if (idaYVuelta && (!origenLugarId || !st.lugares.find((x) => x.id === origenLugarId))) err('Para un traslado de ida y vuelta indicá el lugar de origen al que se vuelve', 400);
+      let medioId = null;
+      if (body.medio_transporte_id != null) { medioId = Number(body.medio_transporte_id); if (!st.medios_transporte.find((x) => x.id === medioId)) err('Medio de transporte inválido', 400); }
+      const accesoriosIds = [...new Set((Array.isArray(body.accesorios) ? body.accesorios : []).map(Number))];
+      if (accesoriosIds.some((id) => !st.accesorios.find((a) => a.id === id))) err('Accesorio inválido', 400);
+      const t = { id: st.seq++, paciente_id: pa.id, origen: body.origen || [pa.sector, pa.cama].filter(Boolean).join(' · '),
+        destino_id: lugaresDestino[0].id, destinos_pendientes: lugaresDestino.slice(1).map((l) => l.id), destino_num: 1, destinos_total: lugaresDestino.length + (idaYVuelta ? 1 : 0),
+        ida_y_vuelta: idaYVuelta, origen_lugar_id: origenLugarId, vuelta_en_curso: false, medio_transporte_id: medioId, accesorios_ids: accesoriosIds,
+        prioridad: body.prioridad === 'urgente' ? 'urgente' : 'normal',
         requisitos: body.requisitos || '', nota_emision: body.nota || '', estado: 'EMITIDA', emitido_por: me.id, emitido_en: now(), camillero_id: null, aceptado_en: null, retirado_en: null, completado_en: null, nota_final: '' };
       st.traslados.push(t); ev(t.id, me.nombre, 'EMITIDA', body.nota); save(); emit('nueva', t); return full(t);
     }
@@ -99,7 +124,17 @@ const Demo = (() => {
       } else if (a === 'completar') {
         if (t.camillero_id !== me.id || t.estado !== 'EN_TRASLADO') err('Traslado no está en curso');
         const l = st.lugares.find((x) => x.id === t.destino_id); if (norm(body.codigo) !== norm(l.codigo)) err(`⚠ QR de otro lugar. El destino es "${l.nombre}".`);
-        t.estado = 'COMPLETADA'; t.completado_en = now(); t.nota_final = String(body.nota || '').slice(0, 500); ev(t.id, me.nombre, 'COMPLETADA', body.nota);
+        // Fase 9: si hay más paradas ordenadas pendientes, avanza a la siguiente sin cerrar el traslado.
+        if (t.destinos_pendientes && t.destinos_pendientes.length) {
+          t.destino_id = t.destinos_pendientes.shift(); t.destino_num++;
+          ev(t.id, me.nombre, 'DESTINO_VERIFICADO', `${l.nombre} (${t.destino_num - 1}/${t.destinos_total})`);
+        } else if (t.ida_y_vuelta && !t.vuelta_en_curso) {
+          // Última parada de ida cumplida: ahora el regreso al lugar de origen cuenta como la parada final.
+          t.vuelta_en_curso = true; t.destino_id = t.origen_lugar_id; t.destino_num++;
+          ev(t.id, me.nombre, 'REGRESO_INICIADO', `${l.nombre} (${t.destino_num - 1}/${t.destinos_total})`);
+        } else {
+          t.estado = 'COMPLETADA'; t.completado_en = now(); t.nota_final = String(body.nota || '').slice(0, 500); ev(t.id, me.nombre, 'COMPLETADA', body.nota);
+        }
       } else if (a === 'cancelar') {
         if (t.estado === 'EN_TRASLADO') err('El paciente ya fue retirado: usá "Solicitar cancelación" para que el camillero confirme la entrega.');
         t.estado = 'CANCELADA'; ev(t.id, me.nombre, 'CANCELADA', body.motivo); save(); emit('actualizada', t, { cancelada: true }); return full(t); }
@@ -125,7 +160,7 @@ const Demo = (() => {
     const tokL = 'demo:3';
     if (rol === 'camillero') { // el conmutador virtual emite un traslado urgente a los pocos segundos
       setTimeout(async () => { load(); if (!st.traslados.some((t) => activos.includes(t.estado)))
-        await api('/traslados', 'POST', { paciente_id: 3, destino_id: 2, prioridad: 'urgente', requisitos: 'Oxígeno, Aislamiento, Monitor', nota: 'Control con médico de guardia al llegar' }, 'demo:1').catch(() => {}); }, 4000);
+        await api('/traslados', 'POST', { paciente_id: 3, destinos: [2], prioridad: 'urgente', requisitos: 'Oxígeno, Aislamiento, Monitor', nota: 'Control con médico de guardia al llegar' }, 'demo:1').catch(() => {}); }, 4000);
     }
   }
   /** Lucía (virtual) atiende lo que emite el conmutador en la demo, para que se vea el seguimiento. */
@@ -133,9 +168,19 @@ const Demo = (() => {
     const step = async (ms, fn) => new Promise((r) => setTimeout(async () => { try { await fn(); } catch {} r(); }, ms));
     (async () => {
       await step(5000, () => load() && st.traslados.find((x) => x.id === t.id).estado === 'EMITIDA' && api(`/traslados/${t.id}/aceptar`, 'POST', {}, 'demo:3'));
-      const pa = () => st.pacientes.find((x) => x.id === t.paciente_id), lg = () => st.lugares.find((x) => x.id === t.destino_id);
+      const pa = () => st.pacientes.find((x) => x.id === t.paciente_id);
       await step(6000, () => api(`/traslados/${t.id}/retirar`, 'POST', { codigo: pa().pulsera }, 'demo:3'));
-      await step(9000, () => api(`/traslados/${t.id}/completar`, 'POST', { codigo: lg().codigo, nota: 'Paciente tranquilo' }, 'demo:3'));
+      // Recorre cada parada en orden (incluido el regreso, si es ida y vuelta) hasta que el traslado quede completo.
+      let sigue = true;
+      while (sigue) {
+        await step(6000, async () => {
+          load(); const actual = st.traslados.find((x) => x.id === t.id);
+          if (!actual || actual.estado !== 'EN_TRASLADO') { sigue = false; return; }
+          const lg = st.lugares.find((x) => x.id === actual.destino_id);
+          const r = await api(`/traslados/${t.id}/completar`, 'POST', { codigo: lg.codigo, nota: 'Paciente tranquilo' }, 'demo:3');
+          if (r.estado === 'COMPLETADA') sigue = false;
+        });
+      }
     })();
   }
   if (bc) bc.onmessage = (e) => { listener && listener(e.data); };

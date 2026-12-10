@@ -266,7 +266,7 @@ async function cargar() {
     if (S.user.rol === 'camillero') S.hist = await api('/traslados?historial=1');
     else { S.equipo = await api('/equipo'); S.stats = await api('/estadisticas'); }
     if (!S.lugares.length) S.lugares = await api('/lugares');
-    if (!S.catalogos && !S.demo) { try { S.catalogos = await api('/catalogos'); } catch (e) { /* servidor sin catálogos */ } }
+    if (!S.catalogos) { try { S.catalogos = await api('/catalogos'); } catch (e) { /* servidor sin catálogos */ } }
     S.conectado = true;
   } catch (e) { if (S.token) S.conectado = false; }
   render(true);
@@ -466,13 +466,16 @@ function cardTraslado(t, opts = {}) {
   const tiene = (w) => rq.some((x) => x.toLowerCase().includes(w));
   const flags = [(t.oxigeno && !tiene('oxígeno')) ? '<span class="chip warn">O₂ Oxígeno</span>' : '', (t.aislamiento && !tiene('aislamiento')) ? '<span class="chip warn">⚠ Aislamiento</span>' : '',
     (!tiene('silla') && !tiene('camilla')) ? `<span class="chip">${t.movilidad === 'silla' ? '♿ Silla de ruedas' : '🛏 Camilla'}</span>` : '',
-    ...rq.map((x) => `<span class="chip ${/ox[ií]geno|aislamiento/i.test(x) ? 'warn' : ''}">${esc(x)}</span>`)].join('');
+    ...rq.map((x) => `<span class="chip ${/ox[ií]geno|aislamiento/i.test(x) ? 'warn' : ''}">${esc(x)}</span>`),
+    ...(t.accesorios || []).map((a) => `<span class="chip">${esc(a.nombre)}</span>`)].join('');
+  const destinoTxt = (t.destinos_total || 1) > 1 ? `${esc(t.destino)} <small>(${t.destino_num || 1}/${t.destinos_total})</small>${t.ida_y_vuelta ? ' · ida y vuelta' : ''}` : esc(t.destino);
+  const medioTxt = t.medio_transporte ? `<div class="meta">🚐 ${esc(t.medio_transporte)}</div>` : '';
   return `<div class="card ${t.prioridad === 'urgente' && t.estado === 'EMITIDA' ? 'urg' : ''}">
     ${opts.compact ? '' : `<div class="row"><span class="pill ${t.prioridad === 'urgente' ? 'urg' : 'norm'}">${t.prioridad === 'urgente' ? '🚨 URGENTE' : 'NORMAL'}</span>
     <span class="pill e-${t.estado}">${t.fase ? FASE[t.fase] : ESTADO[t.estado]}</span><span class="sp"></span><span class="meta">${hace(t.emitido_en)}</span></div>`}
     <div class="pname">${esc(t.paciente)}</div><div class="meta">DNI ${esc(t.dni)} · Cama ${esc(t.cama || '—')}</div>
-    ${opts.compact ? '' : `<div class="route"><div class="rl"><i></i><u></u><i class="d"></i></div><div class="rt"><div><small>Retirar de</small><b>${esc(t.origen || '—')}</b></div><div><small>Llevar a</small><b>${esc(t.destino)}</b></div></div></div>`}
-    ${opts.compact ? `<div class="meta"><b>Llevar a:</b> ${esc(t.destino)}</div>` : ''}<div class="chips">${flags}</div>${t.camillero ? `<div class="resp">${AV()} Camillero responsable: <b>${esc(t.camillero)}</b></div>` : ''}${t.nota_emision ? `<div class="meta">📝 ${esc(t.nota_emision)}</div>` : ''}${opts.extra || ''}</div>`;
+    ${opts.compact ? '' : `<div class="route"><div class="rl"><i></i><u></u><i class="d"></i></div><div class="rt"><div><small>Retirar de</small><b>${esc(t.origen || '—')}</b></div><div><small>Llevar a</small><b>${destinoTxt}</b></div></div></div>`}
+    ${opts.compact ? `<div class="meta"><b>Llevar a:</b> ${destinoTxt}</div>` : ''}${medioTxt}<div class="chips">${flags}</div>${t.camillero ? `<div class="resp">${AV()} Camillero responsable: <b>${esc(t.camillero)}</b></div>` : ''}${t.nota_emision ? `<div class="meta">📝 ${esc(t.nota_emision)}</div>` : ''}${opts.extra || ''}</div>`;
 }
 function vistaCamillero(app) {
   const act = miActivo();
@@ -674,7 +677,7 @@ function vistaNuevo() {
     <label>Retirar de</label><input id="origen" value="${esc(F.origen || (F.pac ? [F.pac.sector, F.pac.cama].filter(Boolean).join(' · ') : ''))}" placeholder="Sector / cama" list="origenes-cat">
     <datalist id="origenes-cat">${S.lugares.map((l) => `<option value="${esc(l.nombre)}">`).join('')}</datalist>
     <label>Destino</label><select id="dest"><option value="">Elegir destino…</option>${S.lugares.map((l) => `<option value="${l.id}" ${String(F.destino) === String(l.id) ? 'selected' : ''}>${esc(l.nombre)}</option>`).join('')}</select>
-    ${S.catalogos && !S.demo ? `
+    ${S.catalogos ? `
     <div class="meta" style="margin:4px 0 2px">Próximos destinos (opcional, en orden)</div>
     ${F.destinos.map((d, i) => `<div class="row" style="gap:6px;margin-bottom:4px"><span class="pill">${i + 2}. ${esc(d.nombre)}</span><span class="sp"></span><button class="link" data-destx="${i}" style="padding:0">quitar</button></div>`).join('')}
     <div class="row" style="gap:6px"><select id="dest-extra" style="flex:1"><option value="">+ Agregar otro destino…</option>${S.lugares.map((l) => `<option value="${l.id}">${esc(l.nombre)}</option>`).join('')}</select><button class="btn ghost sm" id="dest-add">Agregar</button></div>
@@ -686,7 +689,7 @@ function vistaNuevo() {
     <label>Asignar a (opcional)</label><select id="asig"><option value="">Todos los camilleros en turno</option>${turno.map((e) => `<option value="${e.id}" ${String(F.asig) === String(e.id) ? 'selected' : ''}>${esc(e.nombre)}</option>`).join('')}</select>` : ''}
     <label>Prioridad</label><div class="seg"><button data-pr="normal" class="${F.prioridad === 'normal' ? 'on' : ''}">Normal</button><button data-pr="urgente" class="${F.prioridad === 'urgente' ? 'on u' : ''}">🚨 Urgente</button></div>
     <label>Requerimientos</label><div class="chips">${REQS.map((r) => `<button class="chip ${F.req.includes(r) ? 'sel' : ''}" data-rq="${r}">${r}</button>`).join('')}</div>
-    ${S.catalogos?.accesorios?.length && !S.demo ? `<label>Accesorios y cuidados (se verifican al retirar)</label><div class="chips">${S.catalogos.accesorios.map((a) => `<button class="chip ${F.accesorios.includes(String(a.id)) ? 'sel' : ''}" data-acc="${a.id}">${esc(a.nombre)}${a.requiere_verificacion ? ' 🔒' : ''}</button>`).join('')}</div>` : ''}
+    ${S.catalogos?.accesorios?.length ? `<label>Accesorios y cuidados${S.demo ? '' : ' (se verifican al retirar)'}</label><div class="chips">${S.catalogos.accesorios.map((a) => `<button class="chip ${F.accesorios.includes(String(a.id)) ? 'sel' : ''}" data-acc="${a.id}">${esc(a.nombre)}${a.requiere_verificacion ? ' 🔒' : ''}</button>`).join('')}</div>` : ''}
     <label>Nota para el camillero</label><textarea id="nota-e" placeholder="Opcional">${esc(F.nota)}</textarea>
     <div id="err"></div><div style="height:10px"></div><button class="btn big" id="emitir">${ICON('mega')} EMITIR AVISO A CAMILLEROS</button></div></div>
     <div><div class="card"><b>Últimos traslados</b>${S.traslados.slice(0, 6).map((t) => `<div class="team"><div style="flex:1"><b>${esc(t.paciente)}</b><div class="meta">→ ${esc(t.destino)} · ${t.camillero ? esc(t.camillero) : 'sin asignar'}</div></div><span class="pill e-${t.estado}">${t.fase ? FASE[t.fase] : ESTADO[t.estado]}</span></div>`).join('') || '<div class="meta" style="padding:10px 0">Sin movimientos hoy.</div>'}</div></div></div>`;
